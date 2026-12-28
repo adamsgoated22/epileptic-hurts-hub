@@ -22,17 +22,12 @@ Obsidian UI hub for **Something Boss Fights** (`15967321536`).
 - Auto M1 / Auto Roll / Deflect use the game's real BindableEvent inputs.
 
 ## Usage
-Execute `hub.lua` from your executor, or host it and load with:
+Execute `hub.lua` from your executor, or load it straight from GitHub:
 
 ```lua
-loadstring(game:HttpGet("https://raw.githubusercontent.com/<user>/<repo>/main/hub.lua"))()
+loadstring(game:HttpGet("https://raw.githubusercontent.com/Godofskid/epileptic-hurts-hub/main/hub.lua"))()
 ```
+
+Repo: https://github.com/Godofskid/epileptic-hurts-hub
 
 The UI opens with RightShift.
-
-## GitHub push (not yet pushed; requires your GitHub login)
-```bash
-cd epileptic-hurts-hub
-gh auth login
-gh repo create epileptic-hurts-hub --public --source=. --push
-```
