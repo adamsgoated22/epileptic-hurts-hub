@@ -2298,7 +2298,7 @@ local function scaledHitboxSize(base)
         -- Legacy "15x" profiles upgrade to the 50x mode.
         mult = 50
     else
-        mult = math.clamp(tonumber(Config.HitboxSize) or 1, 1, 15)
+        mult = math.clamp(tonumber(Config.HitboxSize) or 1, 1, 50)
     end
     if mult <= 1.001 then
         return base
@@ -2983,7 +2983,7 @@ MainCombatBox:AddToggle("Aimbot", {
 HitboxBox:AddToggle("HitboxExtender", {
     Text = "Hitbox Extender (M1 + All Abilities)",
     Default = false,
-    Tooltip = "Scales every player attack hitbox sent to Enemies. Modes: Multiplier 1-15x, fixed 50x, or fixed 500x (capped at the 2048 engine max). Local only, no extra remotes.",
+    Tooltip = "Scales every player attack hitbox sent to Enemies. Modes: Multiplier slider 1-50x, fixed 50x, or fixed 500x (capped at the 2048 engine max). Local only, no extra remotes.",
     Callback = function(v)
         Features.HitboxExtender = v
         if not v then
@@ -2995,7 +2995,7 @@ HitboxBox:AddDropdown("HitboxModeDropdown", {
     Text = "Hitbox Mode",
     Values = { "Multiplier", "50x", "500x" },
     Default = "Multiplier",
-    Tooltip = "Multiplier uses the slider (1-15x). 50x and 500x are fixed multipliers, clamped to Roblox's 2048-stud part limit.",
+    Tooltip = "Multiplier uses the slider (1-50x). 50x and 500x are fixed multipliers, clamped to Roblox's 2048-stud part limit.",
     Callback = function(v)
         Config.HitboxMode = v
     end,
@@ -3004,7 +3004,7 @@ HitboxBox:AddSlider("HitboxSize", {
     Text = "Hitbox Size Multiplier (Multiplier mode)",
     Default = 3,
     Min = 1,
-    Max = 15,
+    Max = 50,
     Rounding = 1,
     Suffix = "x",
     Callback = function(v)
@@ -3547,7 +3547,7 @@ ConfigInfoBox:AddLabel("Use one profile per boss/class or keep a single 'default
 InfoBox:AddLabel("Made By Epileptic Hurts | v3.1.0", true)
 InfoBox:AddDivider()
 InfoBox:AddLabel("AC bypass (always on): every Anticheat Events.Flag call is swallowed; bare clean heartbeats spoofed at the exact cadence (0.25s + 2 x 0.9s + 7.5s, forever); no _G.f/_G.e/_G.g writes; no teleports; all movement capped under 60 studs/0.3s.", true)
-InfoBox:AddLabel("Hitbox Extender wraps GameServices.ConvertToHitbox for M1 + all abilities with Multiplier (1-15x), 50x, and 500x modes; originals restored on disable.", true)
+InfoBox:AddLabel("Hitbox Extender wraps GameServices.ConvertToHitbox for M1 + all abilities with Multiplier (1-50x), 50x, and 500x modes; originals restored on disable.", true)
 InfoBox:AddLabel("Kill Aura uses real M1 inputs with a 0-1000 hit budget, Nearest/Lowest HP priority and always-on bypass pacing (>= 0.30s + jitter). All M1 sources share the same 0.30s gate.", true)
 InfoBox:AddLabel("ESP draws boxes, names, health bars, distance/HP and tracers for players and bosses with full color/size/distance/team customization.", true)
 InfoBox:AddLabel("Auto Use Abilities reads your current class/weapon ability keys and presses at most one ready ability per interval when its cooldown flags and UniversalCooldown are clear.", true)

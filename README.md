@@ -18,7 +18,7 @@ Obsidian UI hub for **Something Boss Fights** (`Match`, place `15967321536`; Lob
 
 ### Combat — Hitbox & Kill Aura
 - **Hitbox Extender (M1 + all abilities)** — wraps `GameServices.ConvertToHitbox` for every `Enemies` hitbox. Modes:
-  - **Multiplier** — slider from 1x to 15x.
+  - **Multiplier** — slider from 1x to 50x.
   - **50x** — fixed 50x multiplier.
   - **500x** — fixed 500x multiplier (clamped to Roblox's 2048-stud part limit).
   - Base sizes are cached once and restored when disabled. Old `15x`/`Infinite` config values auto-upgrade to `50x`/`500x`.
