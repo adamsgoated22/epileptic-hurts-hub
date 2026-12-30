@@ -19,9 +19,9 @@ Obsidian UI hub for **Something Boss Fights** (`Match`, place `15967321536`; Lob
 ### Combat — Hitbox & Kill Aura
 - **Hitbox Extender (M1 + all abilities)** — wraps `GameServices.ConvertToHitbox` for every `Enemies` hitbox. Modes:
   - **Multiplier** — slider from 1x to 15x.
-  - **15x** — fixed 15x.
-  - **Infinite** — expands hitboxes to 2000 studs (near engine max) to cover the whole arena.
-  - Base sizes are cached once and restored when disabled.
+  - **50x** — fixed 50x multiplier.
+  - **500x** — fixed 500x multiplier (clamped to Roblox's 2048-stud part limit).
+  - Base sizes are cached once and restored when disabled. Old `15x`/`Infinite` config values auto-upgrade to `50x`/`500x`.
 - **Kill Aura** — real M1 hits with **0–1000 hit budget** (`0 = unlimited`, auto-stops when reached), range/interval sliders, **Nearest / Lowest HP** priority, and **always-on Bypass Pacing** (`>= 0.30s + jitter` so `DamageEnemy` is never spammed faster than the game allows). Every M1 source (Auto M1, Kill Aura, Aimbot Fire, Auto Farm) shares the same `0.30s` gate.
 
 ### ESP (Players + Boss)
