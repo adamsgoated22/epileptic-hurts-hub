@@ -1,13 +1,15 @@
 -- Made By Epileptic Hurts
--- Something Boss Fights Hub v2 | Obsidian UI
+-- Something Boss Fights Hub v3 | Obsidian UI
 -- Features: Infinite Stamina, Auto Parry, Auto Perfect Parry, Godmode, Buff, Damage Multiplier,
--- Auto M1, Auto Roll + Roll Extender, Hitbox Extender (M1 + all abilities), AimBot Raycast,
--- Kill Aura, Speed, Fly, No Cooldowns, Auto Ready, Auto Retry, Auto Farm, Staff/Mod/Owner scan,
--- Block Anticheat (clean heartbeat spoof), Adonis remote block, Sethiddenstack stealth.
+-- Auto M1, Auto Roll + Roll Extender, Hitbox Extender (Multiplier / 15x / Infinite),
+-- AimBot Raycast, Kill Aura (0-1000 hit budget + bypass pacing), Player & Boss ESP,
+-- Auto Use Abilities, Speed, Fly, No Cooldowns, Auto Ready, Auto Retry, Auto Farm,
+-- Staff/Mod/Owner scan, Anti-AFK, FPS Boost, Anti-Knockback, Hitbox Render, Config profiles,
+-- Block Anticheat (exact clean heartbeat spoof), Adonis remote block, Sethiddenstack stealth.
 --
 -- Client Modules.Anticheat is neutralized without killing the Events.Flag proof-of-life:
 -- its Flag calls are blocked and replaced with bare clean heartbeats at the exact original
--- cadence (2 x 0.9s + 1 x 7.5s). No _G.f/_G.e/_G.g writes. No teleports.
+-- cadence (500 x 0.25s + 2 x 0.9s + 1 x 7.5s). No _G.f/_G.e/_G.g writes. No teleports.
 -- Speed/Fly/Roll are capped so displacement stays below 60 studs per 0.3s.
 -- Damage/Defense buffs are capped inside ranges the game's own classes reach legitimately.
 
@@ -37,6 +39,8 @@ local Players = game:GetService("Players")
 local ReplicatedStorage = game:GetService("ReplicatedStorage")
 local RunService = game:GetService("RunService")
 local UserInputService = game:GetService("UserInputService")
+local Lighting = game:GetService("Lighting")
+local HttpService = game:GetService("HttpService")
 local LocalPlayer = Players.LocalPlayer
 local Workspace = workspace
 
@@ -65,31 +69,98 @@ local Features = {
     AutoReady = false,
     AutoRetry = false,
     AutoFarm = false,
+    UseAbilities = false,
+    AbilityCombatOnly = true,
+    AbilityRespectUniversal = true,
+    ESP = false,
+    EspPlayers = true,
+    EspBoss = true,
+    EspBoxes = true,
+    EspNames = true,
+    EspHealth = true,
+    EspDistance = true,
+    EspTracers = false,
+    EspTeamCheck = false,
+    AntiAFK = false,
+    FpsBoost = false,
+    AntiKnockback = false,
+    RenderHitboxes = false,
     BlockAnticheat = true,
     BlockAdonis = true,
     Stealth = true,
 }
+
+local function defaultColor(r, g, b)
+    return { R = r, G = g, B = b }
+end
+
 local Config = {
     BuffMultiplier = 5,
     DamageMultiplier = 5,
     HitboxSize = 3,
+    HitboxMode = "Multiplier",
     RollDistance = 1,
     RollDelay = 1.05,
     M1Delay = 0.15,
     AimbotRange = 400,
     KillAuraRange = 35,
     KillAuraDelay = 0.15,
+    KillAuraMaxHits = 0,
+    KillAuraBypass = true,
+    KillAuraPriority = "Nearest",
     WalkSpeed = 80,
     FlySpeed = 80,
     FarmBoss = "",
     FarmOrbitRadius = 9,
+    FarmAttackRange = 14,
+    AbilityInterval = 0.6,
+    AbilityRange = 120,
+    AbilityKeys = "1,2,3,4,5,6,7,8,9,Z,X,C,V,F,R",
+    EspMaxDistance = 1000,
+    EspBoxThickness = 2,
+    EspTextSize = 16,
+    EspTransparency = 0.15,
+    EspPlayerColor = defaultColor(0.2, 0.65, 1),
+    EspBossColor = defaultColor(1, 0.25, 0.25),
+    EspTextColor = defaultColor(1, 1, 1),
+    EspTracerColor = defaultColor(0.85, 0.85, 0.85),
+    ConfigProfile = "default",
+    AutoSaveConfig = true,
+    AutoLoadConfig = true,
 }
+
+local DEFAULT_FEATURES = {}
+for k, v in pairs(Features) do
+    DEFAULT_FEATURES[k] = v
+end
+local DEFAULT_CONFIG = {}
+for k, v in pairs(Config) do
+    if type(v) == "table" then
+        local copy = {}
+        for k2, v2 in pairs(v) do
+            copy[k2] = v2
+        end
+        DEFAULT_CONFIG[k] = copy
+    else
+        DEFAULT_CONFIG[k] = v
+    end
+end
+Config.FarmBoss = "Any Boss"
+DEFAULT_CONFIG.FarmBoss = "Any Boss"
+Config.ConfigProfile = "default"
+DEFAULT_CONFIG.ConfigProfile = "default"
+
 local Unloaded = false
 local WindowCreated = false
 local StaffLabel = nil
+local AbilityStatusLabel = nil
+local KillAuraLabel = nil
+local BossInfoLabel = nil
+local StatsLabel = nil
+local ConfigStatusLabel = nil
 
 local Hub = {
-    Version = "2.2.0",
+    Version = "3.0.0",
     Features = Features,
     Config = Config,
     DeflectionHooked = false,
@@ -102,6 +173,11 @@ local Hub = {
         DeflectPressed = 0,
         M1Fired = 0,
         Retries = 0,
+        FlagsSent = 0,
+        FlagsBlocked = 0,
+        KillAuraHits = 0,
+        AbilitiesUsed = 0,
+        EspEntities = 0,
     },
 }
 Hub.Unload = function()
@@ -216,7 +292,7 @@ end
 -- ============================================================
 
 local oldNamecall = nil
-local allowCleanFlag = false
+local cleanFlagAllowance = 0
 
 local function isAdonisRemote(obj)
     local ok, name = pcall(function()
@@ -266,11 +342,12 @@ local function installNamecallHook()
             end
         end
 
-        if self == Events.Flag and method == "FireServer" and Features.BlockAnticheat then
-            if allowCleanFlag then
-                allowCleanFlag = false
+        if self == Events.Flag and (method == "FireServer" or method == "InvokeServer") and Features.BlockAnticheat then
+            if cleanFlagAllowance > 0 then
+                cleanFlagAllowance -= 1
                 return oldNamecall(self, ...)
             end
+            Hub.Stats.FlagsBlocked += 1
             return nil
         end
 
@@ -297,33 +374,44 @@ installNamecallHook()
 
 -- Clean bare heartbeats at the same cadence as Modules.Anticheat.
 -- Original Anticheat Flag calls are swallowed while BlockAnticheat is on.
+-- Modules.Anticheat's real Flag loops:
+--   1) 500 calls every 0.25s (then stops)
+--   2) two loops firing every 0.9s forever
+--   3) main loop firing every 75 * 0.1s = 7.5s forever
+--   4) one extra Flag only when a 0.3s displacement exceeds 60 studs (we stay under it)
 local function sendCleanFlag()
     if not Hub.NamecallHooked or not Features.BlockAnticheat then
         return
     end
-    allowCleanFlag = true
+    cleanFlagAllowance += 1
     local ok = pcall(function()
         Events.Flag:FireServer()
     end)
-    if not ok then
-        allowCleanFlag = false
+    if ok then
+        Hub.Stats.FlagsSent += 1
+    end
+    if cleanFlagAllowance > 0 then
+        cleanFlagAllowance = 0
     end
 end
 
 task.spawn(function()
     hideThread()
-    -- Exact cadence of Modules.Anticheat:
-    --   two loops fire Flag every 0.9s, the main loop fires Flag every 75 * 0.1s (7.5s).
-    local periods = { 0.9, 0.9, 7.5 }
-    local acc = { 0, 0, 0 }
+    local periods = { 0.25, 0.9, 0.9, 7.5 }
+    local limits = { 500, math.huge, math.huge, math.huge }
+    local acc = { 0, 0, 0, 0 }
+    local sent = { 0, 0, 0, 0 }
     while not Unloaded do
         local dt = task.wait(0.02)
         if Features.BlockAnticheat and Hub.NamecallHooked then
             for i = 1, #periods do
-                acc[i] += dt
-                if acc[i] >= periods[i] then
-                    acc[i] -= periods[i]
-                    sendCleanFlag()
+                if sent[i] < limits[i] then
+                    acc[i] += dt
+                    if acc[i] >= periods[i] then
+                        acc[i] -= periods[i]
+                        sent[i] += 1
+                        sendCleanFlag()
+                    end
                 end
             end
         else
@@ -912,7 +1000,7 @@ end)
 -- Target finder (raycast), aim, kill aura
 -- ============================================================
 
-local function getTarget(maxDist, needLOS)
+local function getTarget(maxDist, needLOS, lowestHealth)
     local ch = aliveCharacter()
     if not ch then
         return nil
@@ -925,7 +1013,8 @@ local function getTarget(maxDist, needLOS)
     end
     local cam = Workspace.CurrentCamera
     local origin = cam and cam.CFrame.Position or hrp.Position
-    local best, bestPart, bestDist = nil, nil, maxDist or 300
+    local range = maxDist or 300
+    local best, bestPart, bestDist, bestScore = nil, nil, nil, math.huge
 
     for _, enemy in ipairs(enemiesFolder:GetChildren()) do
         local hum = enemy:FindFirstChildOfClass("Humanoid")
@@ -933,7 +1022,7 @@ local function getTarget(maxDist, needLOS)
             local part = enemy.PrimaryPart or enemy:FindFirstChild("HumanoidRootPart") or enemy:FindFirstChild("Head")
             if part and part:IsA("BasePart") then
                 local dist = (part.Position - hrp.Position).Magnitude
-                if dist <= bestDist then
+                if dist <= range then
                     local visible = true
                     if needLOS then
                         local params = RaycastParams.new()
@@ -945,9 +1034,16 @@ local function getTarget(maxDist, needLOS)
                         end
                     end
                     if visible then
-                        best = enemy
-                        bestPart = part
-                        bestDist = dist
+                        local score = dist
+                        if lowestHealth then
+                            score = hum.Health / math.max(1, hum.MaxHealth)
+                        end
+                        if score < bestScore then
+                            best = enemy
+                            bestPart = part
+                            bestDist = dist
+                            bestScore = score
+                        end
                     end
                 end
             end
@@ -1029,28 +1125,728 @@ task.spawn(function()
     end
 end)
 
+-- Kill Aura: real M1 swings with a 0-1000 hit budget (0 = unlimited).
+-- Bypass mode enforces server-safe pacing (>= 0.30s + small jitter) so the shared
+-- M1/NoCooldowns race never spams DamageEnemy faster than the game allows.
 task.spawn(function()
     hideThread()
     local accum = 0
+    local jitter = 0
     while not Unloaded do
         local dt = task.wait(0.03)
         if Features.KillAura then
-            local target = getTarget(tonumber(Config.KillAuraRange) or 35, false)
-            if target then
-                local ch = aliveCharacter()
-                if ch then
-                    faceTarget(ch, target.part)
-                end
-                accum += dt
-                local delay = math.max(0.08, tonumber(Config.KillAuraDelay) or 0.15)
-                if accum >= delay and fireM1() then
+            local maxHits = math.clamp(math.floor(tonumber(Config.KillAuraMaxHits) or 0), 0, 1000)
+            if maxHits > 0 and Hub.Stats.KillAuraHits >= maxHits then
+                Features.KillAura = false
+                accum = 0
+                notify("Kill Aura stopped: hit budget reached (" .. maxHits .. ")", 4)
+                pcall(function()
+                    local opt = Library and Library.Options and Library.Options.KillAura
+                    if opt then
+                        opt:SetValue(false)
+                    end
+                end)
+            else
+                local target = getTarget(tonumber(Config.KillAuraRange) or 35, false, Config.KillAuraPriority == "Lowest HP")
+                if target then
+                    local ch = aliveCharacter()
+                    if ch then
+                        faceTarget(ch, target.part)
+                    end
+                    accum += dt
+                    if Config.KillAuraBypass ~= false then
+                        if jitter <= 0 then
+                            jitter = 0.30 + math.random() * 0.05
+                        end
+                        local delay = math.max(0.30, tonumber(Config.KillAuraDelay) or 0.15, jitter)
+                        if accum >= delay and ch and ch:GetAttribute("IsRolling") ~= true and fireM1() then
+                            accum = 0
+                            jitter = 0
+                            Hub.Stats.KillAuraHits += 1
+                        end
+                    else
+                        local delay = math.max(0.08, tonumber(Config.KillAuraDelay) or 0.15)
+                        if accum >= delay and ch and ch:GetAttribute("IsRolling") ~= true and fireM1() then
+                            accum = 0
+                            Hub.Stats.KillAuraHits += 1
+                        end
+                    end
+                else
                     accum = 0
                 end
-            else
-                accum = 0
             end
         else
             accum = 0
+            jitter = 0
+        end
+    end
+end)
+
+-- ============================================================
+-- ESP (Players + Boss) using executor Drawing API
+-- ============================================================
+
+local espAvailable = type(Drawing) == "table" and type(Drawing.new) == "function"
+local espEntries = {}
+local espBindName = "EH_ESP_Render"
+
+local function toColor3(c, fallback)
+    if typeof(c) == "Color3" then
+        return c
+    end
+    if type(c) == "table" then
+        local r = tonumber(c.R or c[1])
+        local g = tonumber(c.G or c[2])
+        local b = tonumber(c.B or c[3])
+        if r and g and b then
+            return Color3.new(math.clamp(r, 0, 1), math.clamp(g, 0, 1), math.clamp(b, 0, 1))
+        end
+    end
+    return fallback or Color3.new(1, 1, 1)
+end
+
+local function fromColor3(c)
+    return { R = c.R, G = c.G, B = c.B }
+end
+
+local function newEspDrawing(kind)
+    if not espAvailable then
+        return nil
+    end
+    local ok, obj = pcall(function()
+        return Drawing.new(kind)
+    end)
+    if ok and obj then
+        pcall(function()
+            obj.Visible = false
+        end)
+        return obj
+    end
+    return nil
+end
+
+local function createEspEntry()
+    local entry = {
+        box = newEspDrawing("Square"),
+        hpBg = newEspDrawing("Square"),
+        hpFill = newEspDrawing("Square"),
+        name = newEspDrawing("Text"),
+        dist = newEspDrawing("Text"),
+        tracer = newEspDrawing("Line"),
+    }
+    if entry.hpBg then
+        pcall(function()
+            entry.hpBg.Filled = true
+            entry.hpBg.Color = Color3.new(0, 0, 0)
+        end)
+    end
+    if entry.hpFill then
+        pcall(function()
+            entry.hpFill.Filled = true
+        end)
+    end
+    if entry.name then
+        pcall(function()
+            entry.name.Center = true
+            entry.name.Outline = true
+            entry.name.OutlineColor = Color3.new(0, 0, 0)
+        end)
+    end
+    if entry.dist then
+        pcall(function()
+            entry.dist.Center = true
+            entry.dist.Outline = true
+            entry.dist.OutlineColor = Color3.new(0, 0, 0)
+        end)
+    end
+    return entry
+end
+
+local function hideEspEntry(entry)
+    for _, obj in pairs(entry) do
+        if obj then
+            pcall(function()
+                obj.Visible = false
+            end)
+        end
+    end
+end
+
+local function destroyEspEntry(entry)
+    for _, obj in pairs(entry) do
+        if obj then
+            pcall(function()
+                obj.Visible = false
+                obj:Remove()
+            end)
+        end
+    end
+end
+
+local function clearEsp()
+    for _, entry in pairs(espEntries) do
+        destroyEspEntry(entry)
+    end
+    espEntries = {}
+    Hub.Stats.EspEntities = 0
+end
+
+local function renderEsp()
+    if Unloaded then
+        return
+    end
+    if not Features.ESP or not espAvailable then
+        if next(espEntries) ~= nil then
+            clearEsp()
+        end
+        return
+    end
+    local cam = Workspace.CurrentCamera
+    if not cam then
+        clearEsp()
+        return
+    end
+    local vp = cam.ViewportSize
+    if vp.X <= 0 or vp.Y <= 0 then
+        return
+    end
+    local maxDist = math.clamp(tonumber(Config.EspMaxDistance) or 1000, 50, 5000)
+    local thickness = math.clamp(tonumber(Config.EspBoxThickness) or 2, 1, 8)
+    local textSize = math.clamp(tonumber(Config.EspTextSize) or 16, 8, 36)
+    local alpha = math.clamp(tonumber(Config.EspTransparency) or 0.15, 0, 0.95)
+    local colPlayer = toColor3(Config.EspPlayerColor, Color3.fromRGB(50, 170, 255))
+    local colBoss = toColor3(Config.EspBossColor, Color3.fromRGB(255, 70, 70))
+    local colText = toColor3(Config.EspTextColor, Color3.new(1, 1, 1))
+    local colTracer = toColor3(Config.EspTracerColor, Color3.fromRGB(220, 220, 220))
+    local camPos = cam.CFrame.Position
+    local localTeam = nil
+    pcall(function()
+        localTeam = LocalPlayer.Team
+    end)
+    local seen = {}
+    local count = 0
+
+    local function addEntity(model, kind, displayName)
+        local entry = espEntries[model]
+        local ok = pcall(function()
+            local hum = model:FindFirstChildOfClass("Humanoid")
+            if not hum or hum.Health <= 0 then
+                if entry then
+                    hideEspEntry(entry)
+                end
+                return
+            end
+            local okBB, bbCF, bbSize = pcall(function()
+                return model:GetBoundingBox()
+            end)
+            if not okBB or not bbCF then
+                local root = model.PrimaryPart or model:FindFirstChild("HumanoidRootPart") or model:FindFirstChild("Head")
+                if not root then
+                    if entry then
+                        hideEspEntry(entry)
+                    end
+                    return
+                end
+                bbCF = CFrame.new(root.Position)
+                bbSize = Vector3.new(4, 6, 4)
+            end
+            local dist = (bbCF.Position - camPos).Magnitude
+            if dist > maxDist then
+                if entry then
+                    hideEspEntry(entry)
+                end
+                return
+            end
+            seen[model] = true
+            local hx, hy, hz = bbSize.X * 0.5, bbSize.Y * 0.5, bbSize.Z * 0.5
+            local minX, minY, maxX, maxY = math.huge, math.huge, -math.huge, -math.huge
+            local anyFront = false
+            for sx = -1, 1, 2 do
+                for sy = -1, 1, 2 do
+                    for sz = -1, 1, 2 do
+                        local corner = bbCF * Vector3.new(sx * hx, sy * hy, sz * hz)
+                        local sp = cam:WorldToViewportPoint(corner)
+                        if sp.Z > 0 then
+                            anyFront = true
+                            if sp.X < minX then minX = sp.X end
+                            if sp.X > maxX then maxX = sp.X end
+                            if sp.Y < minY then minY = sp.Y end
+                            if sp.Y > maxY then maxY = sp.Y end
+                        end
+                    end
+                end
+            end
+            if not anyFront then
+                if entry then
+                    hideEspEntry(entry)
+                end
+                return
+            end
+            if maxX < 0 or minX > vp.X or maxY < 0 or minY > vp.Y then
+                if entry then
+                    hideEspEntry(entry)
+                end
+                return
+            end
+            minX = math.clamp(minX, 0, vp.X)
+            maxX = math.clamp(maxX, 0, vp.X)
+            minY = math.clamp(minY, 0, vp.Y)
+            maxY = math.clamp(maxY, 0, vp.Y)
+            local w = math.max(2, maxX - minX)
+            local h = math.max(2, maxY - minY)
+            if w < 3 and h < 3 then
+                if entry then
+                    hideEspEntry(entry)
+                end
+                return
+            end
+            count += 1
+            if not entry then
+                entry = createEspEntry()
+                if not entry.box then
+                    return
+                end
+                espEntries[model] = entry
+            end
+            local isBoss = kind == "boss"
+            local baseColor = isBoss and colBoss or colPlayer
+            local cx = (minX + maxX) * 0.5
+
+            if entry.box then
+                entry.box.Visible = Features.EspBoxes == true
+                if Features.EspBoxes then
+                    entry.box.Position = Vector2.new(minX, minY)
+                    entry.box.Size = Vector2.new(w, h)
+                    entry.box.Color = baseColor
+                    entry.box.Thickness = thickness
+                    entry.box.Transparency = alpha
+                end
+            end
+
+            local ratio = math.clamp(hum.Health / math.max(1, hum.MaxHealth), 0, 1)
+            if entry.hpBg then
+                entry.hpBg.Visible = Features.EspHealth == true
+                if Features.EspHealth then
+                    entry.hpBg.Position = Vector2.new(minX - 7, minY)
+                    entry.hpBg.Size = Vector2.new(4, h)
+                    entry.hpBg.Transparency = math.min(0.9, alpha + 0.2)
+                end
+            end
+            if entry.hpFill then
+                entry.hpFill.Visible = Features.EspHealth == true
+                if Features.EspHealth then
+                    local fh = math.max(1, h * ratio)
+                    entry.hpFill.Color = Color3.fromHSV(ratio * 0.33, 0.85, 1)
+                    entry.hpFill.Position = Vector2.new(minX - 7, maxY - fh)
+                    entry.hpFill.Size = Vector2.new(4, fh)
+                    entry.hpFill.Transparency = alpha
+                end
+            end
+
+            if entry.name then
+                entry.name.Visible = Features.EspNames == true
+                if Features.EspNames then
+                    entry.name.Text = displayName
+                    entry.name.Position = Vector2.new(cx, minY - textSize - 6)
+                    entry.name.Size = textSize
+                    entry.name.Color = colText
+                    entry.name.Transparency = math.clamp(alpha * 0.4, 0, 0.7)
+                end
+            end
+
+            if entry.dist then
+                entry.dist.Visible = Features.EspDistance == true
+                if Features.EspDistance then
+                    entry.dist.Text = string.format("%d studs | %d HP", math.floor(dist + 0.5), math.ceil(hum.Health))
+                    entry.dist.Position = Vector2.new(cx, maxY + 4)
+                    entry.dist.Size = math.max(10, textSize - 3)
+                    entry.dist.Color = colText
+                    entry.dist.Transparency = math.clamp(alpha * 0.4, 0, 0.7)
+                end
+            end
+
+            if entry.tracer then
+                entry.tracer.Visible = Features.EspTracers == true
+                if Features.EspTracers then
+                    entry.tracer.From = Vector2.new(vp.X * 0.5, vp.Y + 2)
+                    entry.tracer.To = Vector2.new(cx, maxY)
+                    entry.tracer.Color = colTracer
+                    entry.tracer.Thickness = thickness
+                    entry.tracer.Transparency = alpha
+                end
+            end
+        end)
+        if not ok and entry then
+            pcall(hideEspEntry, entry)
+        end
+    end
+
+    if Features.EspPlayers then
+        for _, plr in ipairs(Players:GetPlayers()) do
+            if plr ~= LocalPlayer then
+                local allowed = true
+                if Features.EspTeamCheck and localTeam ~= nil then
+                    local okT, team = pcall(function()
+                        return plr.Team
+                    end)
+                    if okT and team ~= nil and team == localTeam then
+                        allowed = false
+                    end
+                end
+                local ch = plr.Character
+                if allowed and ch then
+                    local displayName = plr.Name
+                    if plr.DisplayName and plr.DisplayName ~= "" and plr.DisplayName ~= plr.Name then
+                        displayName = plr.DisplayName .. " (@" .. plr.Name .. ")"
+                    end
+                    addEntity(ch, "player", displayName)
+                end
+            end
+        end
+    end
+
+    if Features.EspBoss then
+        local gameFolder = Workspace:FindFirstChild("Game")
+        local enemiesFolder = gameFolder and gameFolder:FindFirstChild("Enemies")
+        if enemiesFolder then
+            for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+                if enemy:IsA("Model") then
+                    addEntity(enemy, "boss", enemy.Name)
+                end
+            end
+        end
+    end
+
+    for model, entry in pairs(espEntries) do
+        if not seen[model] then
+            destroyEspEntry(entry)
+            espEntries[model] = nil
+        end
+    end
+    Hub.Stats.EspEntities = count
+end
+
+if espAvailable then
+    local okBind = pcall(function()
+        RunService:BindToRenderStep(espBindName, Enum.RenderPriority.Camera.Value + 3, function()
+            if not pcall(renderEsp) then
+                -- Keep the game running even if a Drawing call fails once.
+            end
+        end)
+    end)
+    if not okBind then
+        RunService.RenderStepped:Connect(function()
+            if not Unloaded then
+                pcall(renderEsp)
+            end
+        end)
+    end
+end
+
+-- ============================================================
+-- Auto Use Abilities (current class keys, cooldown-aware)
+-- ============================================================
+
+local abilityCache = { at = 0, class = "", weapon = 0, list = {} }
+local abilityNext = {}
+
+local function allowedAbilityKeys()
+    local set = {}
+    for token in string.gmatch(tostring(Config.AbilityKeys or ""), "[^,%s]+") do
+        local key = string.upper(token)
+        if #key > 0 then
+            set[key] = true
+        end
+    end
+    return set
+end
+
+local function getEquippedAbilities()
+    local ch = LocalPlayer.Character
+    local class = getClassName(ch) or ""
+    local weapon = 1
+    local cw = ch and ch:FindFirstChild("CurrentWeapon")
+    if cw and typeof(cw.Value) == "number" then
+        weapon = math.floor(cw.Value)
+    end
+    local now = os.clock()
+    if abilityCache.class == class and abilityCache.weapon == weapon and now - abilityCache.at < 1 then
+        return abilityCache.list
+    end
+
+    local allowed = allowedAbilityKeys()
+    local result = {}
+    local seen = {}
+    local function add(key, ability)
+        if type(key) ~= "string" or type(ability) ~= "string" or ability == "" then
+            return
+        end
+        local upper = string.upper(key)
+        if allowed[upper] and not seen[upper] then
+            seen[upper] = true
+            table.insert(result, { key = upper, ability = ability })
+        end
+    end
+
+    local dm = ReplicatedStorage:FindFirstChild("DataInMatch")
+    local pd = dm and dm:FindFirstChild(tostring(LocalPlayer.UserId))
+    if pd and weapon > 0 then
+        local prefix = "Weapon" .. weapon .. "_"
+        for _, child in ipairs(pd:GetChildren()) do
+            if child:IsA("StringValue") and string.sub(child.Name, 1, #prefix) == prefix then
+                add(string.sub(child.Name, #prefix + 1), child.Value)
+            end
+        end
+    end
+
+    if #result == 0 and class ~= "" then
+        local classes = ReplicatedStorage:FindFirstChild("ClassModule")
+        local classModule = classes and classes:FindFirstChild(class)
+        if classModule then
+            local ok, mod = pcall(require, classModule)
+            if ok and type(mod) == "table" and type(mod.ClassStats) == "table" then
+                local maps = { mod.ClassStats.StartingAbilities_W1, mod.ClassStats.StartingAbilities_W2 }
+                for _, map in ipairs(maps) do
+                    if type(map) == "table" then
+                        for k, v in pairs(map) do
+                            add(k, v)
+                        end
+                    end
+                end
+            end
+        end
+    end
+
+    table.sort(result, function(a, b)
+        return a.key < b.key
+    end)
+    abilityCache = { at = now, class = class, weapon = weapon, list = result }
+    return result
+end
+
+local function abilityReady(entry)
+    local stats = getPlayerStats()
+    if not stats then
+        return true
+    end
+    if Features.AbilityRespectUniversal ~= false then
+        local uc = stats:FindFirstChild("UniversalCooldown")
+        if uc and uc.Value == true then
+            return false
+        end
+    end
+    local cd = stats:FindFirstChild(entry.ability .. "_UnderCooldown")
+    if cd and cd.Value == true then
+        return false
+    end
+    return true
+end
+
+local function describeAbilities()
+    local list = getEquippedAbilities()
+    if #list == 0 then
+        return "Current class abilities: none detected (equip a class and join a match)"
+    end
+    local stats = getPlayerStats()
+    local parts = {}
+    for _, entry in ipairs(list) do
+        local ready = true
+        if stats then
+            local cd = stats:FindFirstChild(entry.ability .. "_UnderCooldown")
+            if cd and cd.Value == true then
+                ready = false
+            end
+        end
+        table.insert(parts, entry.key .. "=" .. entry.ability .. (ready and "" or " [CD]"))
+    end
+    return "Current class abilities: " .. table.concat(parts, ", ")
+end
+
+task.spawn(function()
+    hideThread()
+    while not Unloaded do
+        task.wait(0.05)
+        if Features.UseAbilities then
+            local ch, hum = aliveCharacter()
+            if ch and hum and ch:GetAttribute("IsRolling") ~= true then
+                local allowed = true
+                if Features.AbilityCombatOnly then
+                    local target = getTarget(math.clamp(tonumber(Config.AbilityRange) or 120, 10, 2000), false)
+                    allowed = target ~= nil
+                end
+                if allowed then
+                    local list = getEquippedAbilities()
+                    local now = os.clock()
+                    local interval = math.clamp(tonumber(Config.AbilityInterval) or 0.6, 0.2, 5)
+                    for _, entry in ipairs(list) do
+                        if (abilityNext[entry.key] or 0) <= now and abilityReady(entry) then
+                            abilityNext[entry.key] = now + interval
+                            fireInput(entry.key)
+                            Hub.Stats.AbilitiesUsed += 1
+                            break
+                        end
+                    end
+                end
+            end
+        else
+            if next(abilityNext) ~= nil then
+                abilityNext = {}
+            end
+        end
+    end
+end)
+
+-- ============================================================
+-- Utility: Anti-AFK, FPS Boost, Anti-Knockback, Hitbox Render
+-- ============================================================
+
+local antiAfkConnection = nil
+pcall(function()
+    antiAfkConnection = LocalPlayer.Idled:Connect(function()
+        if Features.AntiAFK then
+            local vu = game:GetService("VirtualUser")
+            pcall(function()
+                vu:CaptureController()
+            end)
+            pcall(function()
+                vu:ClickButton2(Vector2.new())
+            end)
+        end
+    end)
+end)
+
+local fpsOriginals = setmetatable({}, { __mode = "k" })
+local fpsConnection = nil
+local fpsApplied = false
+local fpsShadowOriginal = nil
+
+local function isFpsVisual(inst)
+    return inst:IsA("ParticleEmitter")
+        or inst:IsA("Smoke")
+        or inst:IsA("Fire")
+        or inst:IsA("Sparkles")
+        or inst:IsA("Trail")
+        or inst:IsA("Beam")
+end
+
+local function disableFpsVisual(inst)
+    if isFpsVisual(inst) then
+        local ok, enabled = pcall(function()
+            return inst.Enabled
+        end)
+        if ok and enabled == true then
+            fpsOriginals[inst] = true
+            pcall(function()
+                inst.Enabled = false
+            end)
+        end
+    end
+end
+
+local function restoreFpsBoost()
+    for obj in pairs(fpsOriginals) do
+        pcall(function()
+            if obj.Parent then
+                obj.Enabled = true
+            end
+        end)
+    end
+    fpsOriginals = setmetatable({}, { __mode = "k" })
+    if fpsShadowOriginal ~= nil then
+        pcall(function()
+            Lighting.GlobalShadows = fpsShadowOriginal
+        end)
+        fpsShadowOriginal = nil
+    end
+    if fpsConnection then
+        pcall(function()
+            fpsConnection:Disconnect()
+        end)
+        fpsConnection = nil
+    end
+    fpsApplied = false
+end
+
+task.spawn(function()
+    hideThread()
+    while not Unloaded do
+        task.wait(0.2)
+        if Features.FpsBoost then
+            if not fpsApplied then
+                fpsApplied = true
+                fpsShadowOriginal = Lighting.GlobalShadows
+                pcall(function()
+                    Lighting.GlobalShadows = false
+                end)
+                fpsConnection = Workspace.DescendantAdded:Connect(function(inst)
+                    if Features.FpsBoost then
+                        disableFpsVisual(inst)
+                    end
+                end)
+                for _, inst in ipairs(Workspace:GetDescendants()) do
+                    disableFpsVisual(inst)
+                end
+            end
+        elseif fpsApplied then
+            restoreFpsBoost()
+        end
+    end
+    restoreFpsBoost()
+end)
+
+task.spawn(function()
+    hideThread()
+    while not Unloaded do
+        task.wait(0.03)
+        if Features.AntiKnockback and not Features.Fly then
+            local ch = aliveCharacter()
+            local hrp = ch and ch:FindFirstChild("HumanoidRootPart")
+            if hrp then
+                local vel = hrp.AssemblyLinearVelocity
+                local mag = vel.Magnitude
+                -- 185 * 0.3 = 55.5 studs per 0.3s, safely under the 60 stud check.
+                if mag > 185 then
+                    pcall(function()
+                        hrp.AssemblyLinearVelocity = vel * (185 / mag)
+                    end)
+                end
+            end
+        end
+    end
+end)
+
+local displayHitboxOriginal = nil
+local displayHitboxApplied = false
+task.spawn(function()
+    hideThread()
+    while not Unloaded do
+        task.wait(0.2)
+        local mv = ReplicatedStorage:FindFirstChild("MainValues")
+        local dh = mv and mv:FindFirstChild("DisplayHitbox")
+        if dh and typeof(dh.Value) == "boolean" then
+            if Features.RenderHitboxes then
+                if displayHitboxOriginal == nil then
+                    displayHitboxOriginal = dh.Value
+                end
+                if dh.Value ~= true then
+                    dh.Value = true
+                end
+                displayHitboxApplied = true
+            elseif displayHitboxApplied then
+                pcall(function()
+                    dh.Value = displayHitboxOriginal == true
+                end)
+                displayHitboxApplied = false
+            end
+        end
+    end
+    if displayHitboxApplied and displayHitboxOriginal ~= nil then
+        local mv = ReplicatedStorage:FindFirstChild("MainValues")
+        local dh = mv and mv:FindFirstChild("DisplayHitbox")
+        if dh then
+            pcall(function()
+                dh.Value = displayHitboxOriginal
+            end)
         end
     end
 end)
@@ -1284,9 +2080,10 @@ task.spawn(function()
                     faceTarget(ch, target.part)
 
                     -- Attack as soon as the shared M1/cooldown gate allows it.
+                    local attackRange = math.clamp(tonumber(Config.FarmAttackRange) or 14, 6, 40)
                     local horiz = Vector3.new(hrp.Position.X - bossPos.X, 0, hrp.Position.Z - bossPos.Z).Magnitude
                     local vert = math.abs(hrp.Position.Y - bossPos.Y)
-                    if horiz <= 14 and vert <= 15 then
+                    if horiz <= attackRange and vert <= attackRange + 1 then
                         fireM1()
                     end
                 else
@@ -1425,6 +2222,7 @@ end)
 
 local hitboxBase = setmetatable({}, { __mode = "k" })
 local hitboxHooked = false
+local HITBOX_INF_TARGET = 2000 -- near engine max (2048), covers the whole boss arena
 
 local function restoreHitboxes()
     for part, base in pairs(hitboxBase) do
@@ -1435,6 +2233,36 @@ local function restoreHitboxes()
         end)
     end
     hitboxBase = setmetatable({}, { __mode = "k" })
+end
+
+local function scaledHitboxSize(base)
+    local mode = Config.HitboxMode or "Multiplier"
+    local baseMax = math.max(base.X, base.Y, base.Z)
+    if baseMax <= 0 then
+        return base
+    end
+    if mode == "Infinite" then
+        local scale = HITBOX_INF_TARGET / baseMax
+        return Vector3.new(
+            math.min(2048, base.X * scale),
+            math.min(2048, base.Y * scale),
+            math.min(2048, base.Z * scale)
+        )
+    end
+    local mult
+    if mode == "15x" then
+        mult = 15
+    else
+        mult = math.clamp(tonumber(Config.HitboxSize) or 1, 1, 15)
+    end
+    if mult <= 1.001 then
+        return base
+    end
+    return Vector3.new(
+        math.min(2048, base.X * mult),
+        math.min(2048, base.Y * mult),
+        math.min(2048, base.Z * mult)
+    )
 end
 
 local function tryHookHitbox()
@@ -1454,17 +2282,17 @@ local function tryHookHitbox()
     local wrapper = function(self, p2, p3, p4, p5, p6)
         if p2 == "Enemies" and typeof(self) == "Instance" and self:IsA("BasePart") then
             if Features.HitboxExtender then
-                local mult = math.clamp(tonumber(Config.HitboxSize) or 1, 1, 15)
-                if mult > 1.001 then
-                    pcall(function()
-                        local base = hitboxBase[self]
-                        if not base then
-                            base = self.Size
-                            hitboxBase[self] = base
-                        end
-                        self.Size = base * mult
-                    end)
-                end
+                pcall(function()
+                    local base = hitboxBase[self]
+                    if not base then
+                        base = self.Size
+                        hitboxBase[self] = base
+                    end
+                    local target = scaledHitboxSize(base)
+                    if (target - self.Size).Magnitude > 0.001 then
+                        self.Size = target
+                    end
+                end)
             else
                 local base = hitboxBase[self]
                 if base then
@@ -1534,11 +2362,444 @@ else
 end
 
 -- ============================================================
+-- Config persistence helpers (UI bindings applied after UI is created)
+-- ============================================================
+
+local CONFIG_FOLDER = "EpilepticHurtsHub"
+local CONFIG_FILE = CONFIG_FOLDER .. "/configs.json"
+local lastSavedSignature = nil
+local saveProfile, loadProfile, deleteProfile, resetDefaults, makeConfigSignature, applyProfile
+
+local function loadConfigStore()
+    if type(isfile) ~= "function" or type(readfile) ~= "function" then
+        return nil
+    end
+    local exists = false
+    pcall(function()
+        exists = isfile(CONFIG_FILE)
+    end)
+    if not exists then
+        return { Profiles = {}, LastProfile = "default" }
+    end
+    local ok, raw = pcall(readfile, CONFIG_FILE)
+    if not ok or type(raw) ~= "string" or raw == "" then
+        return { Profiles = {}, LastProfile = "default" }
+    end
+    local okDecode, data = pcall(function()
+        return HttpService:JSONDecode(raw)
+    end)
+    if okDecode and type(data) == "table" then
+        if type(data.Profiles) ~= "table" then
+            data.Profiles = {}
+        end
+        if type(data.LastProfile) ~= "string" then
+            data.LastProfile = "default"
+        end
+        return data
+    end
+    return { Profiles = {}, LastProfile = "default" }
+end
+
+local function copyTable(t)
+    local out = {}
+    for k, v in pairs(t) do
+        if type(v) == "table" then
+            out[k] = copyTable(v)
+        else
+            out[k] = v
+        end
+    end
+    return out
+end
+
+local function buildProfile()
+    local profile = { Config = {}, Features = {} }
+    for k, v in pairs(Config) do
+        if type(v) == "table" then
+            profile.Config[k] = copyTable(v)
+        elseif type(v) ~= "function" then
+            profile.Config[k] = v
+        end
+    end
+    for k, v in pairs(Features) do
+        if type(v) == "boolean" then
+            profile.Features[k] = v
+        end
+    end
+    return profile
+end
+
+makeConfigSignature = function()
+    local entries = {}
+    for k, v in pairs(Config) do
+        if type(v) == "table" then
+            local subKeys = {}
+            for sk in pairs(v) do
+                table.insert(subKeys, tostring(sk))
+            end
+            table.sort(subKeys)
+            local sub = {}
+            for _, sk in ipairs(subKeys) do
+                table.insert(sub, sk .. "=" .. tostring(v[sk]))
+            end
+            table.insert(entries, "C:" .. k .. "={" .. table.concat(sub, ",") .. "}")
+        else
+            table.insert(entries, "C:" .. k .. "=" .. tostring(v))
+        end
+    end
+    for k, v in pairs(Features) do
+        if type(v) == "boolean" then
+            table.insert(entries, "F:" .. k .. "=" .. tostring(v))
+        end
+    end
+    table.sort(entries)
+    return table.concat(entries, "|")
+end
+
+local function setConfigStatus(text)
+    if ConfigStatusLabel then
+        pcall(function()
+            ConfigStatusLabel:SetText(text)
+        end)
+    end
+end
+
+saveProfile = function(name, silent)
+    name = tostring(name or Config.ConfigProfile or "default")
+    if name == "" then
+        name = "default"
+    end
+    Config.ConfigProfile = name
+    if type(writefile) ~= "function" then
+        setConfigStatus("Config save unavailable: executor has no writefile")
+        if not silent then
+            notify("Config save unavailable (no writefile)", 4)
+        end
+        return false
+    end
+    local data = loadConfigStore() or { Profiles = {}, LastProfile = name }
+    data.Profiles[name] = buildProfile()
+    data.LastProfile = name
+    pcall(function()
+        if type(makefolder) == "function" then
+            makefolder(CONFIG_FOLDER)
+        end
+    end)
+    local ok = pcall(writefile, CONFIG_FILE, HttpService:JSONEncode(data))
+    if ok then
+        lastSavedSignature = makeConfigSignature()
+        local count = 0
+        for _ in pairs(data.Profiles) do
+            count += 1
+        end
+        setConfigStatus("Saved profile '" .. name .. "' (" .. count .. " saved)")
+        if not silent then
+            notify("Config saved: " .. name, 3)
+        end
+        return true
+    end
+    setConfigStatus("Config save failed for '" .. name .. "'")
+    if not silent then
+        notify("Config save failed", 4)
+    end
+    return false
+end
+
+applyProfile = function(profile)
+    if type(profile) ~= "table" then
+        return false
+    end
+    local savedConfig = type(profile.Config) == "table" and profile.Config or {}
+    local savedFeatures = type(profile.Features) == "table" and profile.Features or {}
+
+    for k, def in pairs(DEFAULT_CONFIG) do
+        local v = savedConfig[k]
+        if v ~= nil then
+            if type(def) == "table" then
+                if type(v) == "table" then
+                    local clean = {}
+                    for k2, v2 in pairs(v) do
+                        if type(v2) == "number" then
+                            clean[k2] = v2
+                        end
+                    end
+                    Config[k] = clean
+                end
+            elseif type(def) == "number" then
+                local num = tonumber(v)
+                if num then
+                    Config[k] = num
+                end
+            elseif type(def) == "string" then
+                if type(v) == "string" then
+                    Config[k] = v
+                end
+            elseif type(def) == "boolean" then
+                if type(v) == "boolean" then
+                    Config[k] = v
+                end
+            end
+        end
+    end
+    for k in pairs(DEFAULT_FEATURES) do
+        local v = savedFeatures[k]
+        if type(v) == "boolean" then
+            Features[k] = v
+        end
+    end
+
+    local Options = Library and Library.Options
+    if not Options then
+        return true
+    end
+
+    -- Sync toggles (fires callbacks so restore/setup logic runs)
+    local toggleBindings = {
+        Godmode = "Godmode",
+        InfStamina = "InfStamina",
+        AutoParry = "AutoParry",
+        AutoPerfectParry = "AutoPerfectParry",
+        AutoRoll = "AutoRoll",
+        AutoM1 = "AutoM1",
+        Buff = "Buff",
+        DamageMultiplier = "DamageMultiplier",
+        KillAura = "KillAura",
+        Aimbot = "Aimbot",
+        HitboxExtender = "HitboxExtender",
+        AimbotFire = "AimbotFire",
+        ESP = "ESP",
+        EspPlayers = "EspPlayers",
+        EspBoss = "EspBoss",
+        EspTeamCheck = "EspTeamCheck",
+        EspBoxes = "EspBoxes",
+        EspNames = "EspNames",
+        EspHealth = "EspHealth",
+        EspDistance = "EspDistance",
+        EspTracers = "EspTracers",
+        UseAbilities = "UseAbilities",
+        AbilityCombatOnly = "AbilityCombatOnly",
+        AbilityRespectUniversal = "AbilityRespectUniversal",
+        Speed = "Speed",
+        Fly = "Fly",
+        NoCooldowns = "NoCooldowns",
+        AutoReady = "AutoReady",
+        AutoRetry = "AutoRetry",
+        AutoFarm = "AutoFarm",
+        BlockAnticheat = "BlockAnticheat",
+        BlockAdonis = "BlockAdonis",
+        Stealth = "Stealth",
+        AntiAFK = "AntiAFK",
+        FpsBoost = "FpsBoost",
+        AntiKnockback = "AntiKnockback",
+        RenderHitboxes = "RenderHitboxes",
+    }
+    for optionId, featureKey in pairs(toggleBindings) do
+        local opt = Options[optionId]
+        if opt then
+            pcall(function()
+                opt:SetValue(Features[featureKey] == true)
+            end)
+        end
+    end
+
+    local configToggleBindings = {
+        KillAuraBypass = "KillAuraBypass",
+        AutoSaveConfig = "AutoSaveConfig",
+        AutoLoadConfig = "AutoLoadConfig",
+    }
+    for optionId, configKey in pairs(configToggleBindings) do
+        local opt = Options[optionId]
+        if opt then
+            pcall(function()
+                opt:SetValue(Config[configKey] == true)
+            end)
+        end
+    end
+
+    local sliderBindings = {
+        HitboxSize = "HitboxSize",
+        DamageMultSlider = "DamageMultiplier",
+        BuffMultSlider = "BuffMultiplier",
+        RollDistanceSlider = "RollDistance",
+        AimbotRange = "AimbotRange",
+        KillAuraRange = "KillAuraRange",
+        KillAuraDelay = "KillAuraDelay",
+        KillAuraMaxHits = "KillAuraMaxHits",
+        M1DelaySlider = "M1Delay",
+        EspMaxDistance = "EspMaxDistance",
+        EspBoxThickness = "EspBoxThickness",
+        EspTextSize = "EspTextSize",
+        EspTransparency = "EspTransparency",
+        AbilityInterval = "AbilityInterval",
+        AbilityRange = "AbilityRange",
+        WalkSpeedSlider = "WalkSpeed",
+        FlySpeedSlider = "FlySpeed",
+        RollDelaySlider = "RollDelay",
+        FarmOrbitRadiusSlider = "FarmOrbitRadius",
+        FarmAttackRangeSlider = "FarmAttackRange",
+    }
+    for optionId, configKey in pairs(sliderBindings) do
+        local opt = Options[optionId]
+        if opt then
+            pcall(function()
+                opt:SetValue(Config[configKey])
+            end)
+        end
+    end
+
+    local dropdownBindings = {
+        HitboxModeDropdown = "HitboxMode",
+        KillAuraPriorityDropdown = "KillAuraPriority",
+        FarmBossDropdown = "FarmBoss",
+    }
+    for optionId, configKey in pairs(dropdownBindings) do
+        local opt = Options[optionId]
+        if opt then
+            local ok = pcall(function()
+                opt:SetValue(Config[configKey])
+            end)
+            if ok and opt.Value ~= nil then
+                Config[configKey] = opt.Value
+            end
+        end
+    end
+
+    local inputBindings = {
+        AbilityKeysInput = "AbilityKeys",
+        ConfigProfileInput = "ConfigProfile",
+    }
+    for optionId, configKey in pairs(inputBindings) do
+        local opt = Options[optionId]
+        if opt then
+            pcall(function()
+                opt:SetValue(tostring(Config[configKey] or ""))
+            end)
+        end
+    end
+
+    local colorBindings = {
+        EspPlayerColorPicker = { key = "EspPlayerColor", fallback = Color3.fromRGB(50, 170, 255) },
+        EspBossColorPicker = { key = "EspBossColor", fallback = Color3.fromRGB(255, 70, 70) },
+        EspTextColorPicker = { key = "EspTextColor", fallback = Color3.new(1, 1, 1) },
+        EspTracerColorPicker = { key = "EspTracerColor", fallback = Color3.fromRGB(220, 220, 220) },
+    }
+    for optionId, bind in pairs(colorBindings) do
+        local opt = Options[optionId]
+        if opt then
+            pcall(function()
+                opt:SetValueRGB(toColor3(Config[bind.key], bind.fallback))
+            end)
+        end
+    end
+
+    -- Refresh the ability cache if the key filter changed.
+    abilityCache.at = 0
+    return true
+end
+
+loadProfile = function(name, silent)
+    name = tostring(name or Config.ConfigProfile or "default")
+    if name == "" then
+        name = "default"
+    end
+    local data = loadConfigStore()
+    if not data then
+        setConfigStatus("Config load unavailable: executor has no readfile/isfile")
+        return false
+    end
+    local profile = data.Profiles and data.Profiles[name]
+    if not profile then
+        setConfigStatus("No saved profile named '" .. name .. "'")
+        if not silent then
+            notify("No saved config profile: " .. name, 4)
+        end
+        return false
+    end
+    local ok = applyProfile(profile)
+    if ok then
+        Config.ConfigProfile = name
+        local input = Library and Library.Options and Library.Options.ConfigProfileInput
+        if input then
+            pcall(function()
+                input:SetValue(name)
+            end)
+        end
+        lastSavedSignature = makeConfigSignature()
+        setConfigStatus("Loaded profile '" .. name .. "'")
+        if not silent then
+            notify("Config loaded: " .. name, 3)
+        end
+    end
+    return ok
+end
+
+deleteProfile = function(name)
+    name = tostring(name or Config.ConfigProfile or "default")
+    if name == "" then
+        name = "default"
+    end
+    local data = loadConfigStore()
+    if not data or not data.Profiles or not data.Profiles[name] then
+        setConfigStatus("No saved profile named '" .. name .. "' to delete")
+        return false
+    end
+    data.Profiles[name] = nil
+    if data.LastProfile == name then
+        data.LastProfile = "default"
+    end
+    if type(writefile) ~= "function" then
+        return false
+    end
+    pcall(function()
+        if type(makefolder) == "function" then
+            makefolder(CONFIG_FOLDER)
+        end
+    end)
+    local ok = pcall(writefile, CONFIG_FILE, HttpService:JSONEncode(data))
+    if ok then
+        setConfigStatus("Deleted profile '" .. name .. "'")
+        notify("Config deleted: " .. name, 3)
+    end
+    return ok
+end
+
+resetDefaults = function()
+    for k, v in pairs(DEFAULT_CONFIG) do
+        if type(v) == "table" then
+            Config[k] = copyTable(v)
+        else
+            Config[k] = v
+        end
+    end
+    for k, v in pairs(DEFAULT_FEATURES) do
+        Features[k] = v
+    end
+    Config.ConfigProfile = "default"
+    applyProfile({ Config = Config, Features = Features })
+    setConfigStatus("Reset to defaults")
+    notify("Config reset to defaults", 3)
+end
+
+Hub.SaveConfig = function(name)
+    return saveProfile(name)
+end
+Hub.LoadConfig = function(name)
+    return loadProfile(name)
+end
+Hub.DeleteConfig = function(name)
+    return deleteProfile(name)
+end
+Hub.ResetConfig = resetDefaults
+Hub.GetAbilities = getEquippedAbilities
+Hub.DescribeAbilities = describeAbilities
+Hub.ClearESP = clearEsp
+
+-- ============================================================
 -- Obsidian UI
 -- ============================================================
 
 local Window = Library:CreateWindow({
-    Title = "Epileptic Hurts | Something Boss Fights v2",
+    Title = "Epileptic Hurts | Something Boss Fights v3",
     Footer = "Made By Epileptic Hurts | Obsidian",
     NotifySide = "Right",
 })
@@ -1546,20 +2807,29 @@ WindowCreated = true
 
 local MainTab = Window:AddTab("Main", "user")
 local CombatTab = Window:AddTab("Combat", "settings")
+local EspTab = Window:AddTab("ESP", "boxes")
+local AbilityTab = Window:AddTab("Abilities", "settings")
 local MoveTab = Window:AddTab("Movement", "boxes")
 local AutoTab = Window:AddTab("Automation", "wrench")
+local ConfigTab = Window:AddTab("Config", "wrench")
 local InfoTab = Window:AddTab("Info", "user")
 
 local SurvivalBox = MainTab:AddLeftGroupbox("Survival", "boxes")
 local MainCombatBox = MainTab:AddRightGroupbox("Combat", "boxes")
 local HitboxBox = CombatTab:AddLeftGroupbox("Damage & Hitbox", "boxes")
 local AimBox = CombatTab:AddRightGroupbox("Aimbot & Kill Aura", "boxes")
+local EspFilterBox = EspTab:AddLeftGroupbox("ESP Filters & Options", "boxes")
+local EspVisualBox = EspTab:AddRightGroupbox("ESP Visuals & Colors", "boxes")
+local AbilityBox = AbilityTab:AddLeftGroupbox("Auto Use Abilities", "boxes")
+local AbilityInfoBox = AbilityTab:AddRightGroupbox("Ability Status", "boxes")
 local MoveBox = MoveTab:AddLeftGroupbox("Speed & Fly", "boxes")
 local RollBox = MoveTab:AddRightGroupbox("Roll & Cooldowns", "boxes")
 local FarmBox = AutoTab:AddLeftGroupbox("Lobby & Auto Farm", "boxes")
 local SecBox = AutoTab:AddRightGroupbox("Anticheat & Staff Scan", "boxes")
-local InfoBox = InfoTab:AddLeftGroupbox("Epileptic Hurts Hub v2", "boxes")
-local MenuBox = InfoTab:AddRightGroupbox("Menu", "boxes")
+local ConfigBox = ConfigTab:AddLeftGroupbox("Config Profiles", "boxes")
+local ConfigInfoBox = ConfigTab:AddRightGroupbox("Config Info", "boxes")
+local InfoBox = InfoTab:AddLeftGroupbox("Epileptic Hurts Hub v3", "boxes")
+local UtilityMenuBox = InfoTab:AddRightGroupbox("Utility & Menu", "boxes")
 
 -- Main / Survival
 SurvivalBox:AddToggle("Godmode", {
@@ -1634,9 +2904,12 @@ MainCombatBox:AddToggle("DamageMultiplier", {
 MainCombatBox:AddToggle("KillAura", {
     Text = "Kill Aura (Real M1 Hitbox)",
     Default = false,
-    Tooltip = "Faces the nearest enemy in range and fires real M1 hits. No direct DamageEnemy spam.",
+    Tooltip = "Faces the selected target in range and fires real M1 hits. Hit budget 0-1000 with bypass pacing.",
     Callback = function(v)
         Features.KillAura = v
+        if v then
+            Hub.Stats.KillAuraHits = 0
+        end
     end,
 })
 MainCombatBox:AddToggle("Aimbot", {
@@ -1652,7 +2925,7 @@ MainCombatBox:AddToggle("Aimbot", {
 HitboxBox:AddToggle("HitboxExtender", {
     Text = "Hitbox Extender (M1 + All Abilities)",
     Default = false,
-    Tooltip = "Scales every player attack hitbox sent to Enemies. Local only, no extra remotes.",
+    Tooltip = "Scales every player attack hitbox sent to Enemies. Modes: Multiplier 1-15x, fixed 15x, or Infinite (whole arena). Local only, no extra remotes.",
     Callback = function(v)
         Features.HitboxExtender = v
         if not v then
@@ -1660,8 +2933,17 @@ HitboxBox:AddToggle("HitboxExtender", {
         end
     end,
 })
+HitboxBox:AddDropdown("HitboxModeDropdown", {
+    Text = "Hitbox Mode",
+    Values = { "Multiplier", "15x", "Infinite" },
+    Default = "Multiplier",
+    Tooltip = "Multiplier uses the slider (1-15x). 15x is fixed. Infinite expands the hitbox to cover the whole arena.",
+    Callback = function(v)
+        Config.HitboxMode = v
+    end,
+})
 HitboxBox:AddSlider("HitboxSize", {
-    Text = "Hitbox Size Multiplier",
+    Text = "Hitbox Size Multiplier (Multiplier mode)",
     Default = 3,
     Min = 1,
     Max = 15,
@@ -1704,7 +2986,7 @@ HitboxBox:AddSlider("RollDistanceSlider", {
         Config.RollDistance = v
     end,
 })
-HitboxBox:AddLabel("Roll speed is internally capped at 180 studs/s (under 60 studs / 0.3s). Slider scales the real roll body velocity.", true)
+HitboxBox:AddLabel("Roll speed is internally capped at 180 studs/s (under 60 studs / 0.3s). Hitbox base sizes are saved once and restored when disabled.", true)
 
 AimBox:AddToggle("AimbotFire", {
     Text = "Aimbot Auto Fire",
@@ -1747,6 +3029,33 @@ AimBox:AddSlider("KillAuraDelay", {
         Config.KillAuraDelay = v
     end,
 })
+AimBox:AddSlider("KillAuraMaxHits", {
+    Text = "Kill Aura Max Hits (0 = Unlimited)",
+    Default = 0,
+    Min = 0,
+    Max = 1000,
+    Rounding = 0,
+    Suffix = " hits",
+    Callback = function(v)
+        Config.KillAuraMaxHits = math.floor(v)
+    end,
+})
+AimBox:AddToggle("KillAuraBypass", {
+    Text = "Kill Aura Bypass Pacing",
+    Default = true,
+    Tooltip = "Enforces server-safe pacing (>= 0.30s + small jitter) so Kill Aura never spams DamageEnemy faster than the game allows.",
+    Callback = function(v)
+        Config.KillAuraBypass = v
+    end,
+})
+AimBox:AddDropdown("KillAuraPriorityDropdown", {
+    Text = "Kill Aura Target Priority",
+    Values = { "Nearest", "Lowest HP" },
+    Default = "Nearest",
+    Callback = function(v)
+        Config.KillAuraPriority = v
+    end,
+})
 AimBox:AddSlider("M1DelaySlider", {
     Text = "Auto M1 Interval",
     Default = 0.15,
@@ -1758,6 +3067,211 @@ AimBox:AddSlider("M1DelaySlider", {
         Config.M1Delay = v
     end,
 })
+KillAuraLabel = AimBox:AddLabel("Kill Aura hits: 0", true)
+
+-- ESP
+EspFilterBox:AddToggle("ESP", {
+    Text = "ESP Master Switch",
+    Default = false,
+    Tooltip = "Draws customizable ESP for players and the boss using the executor Drawing API.",
+    Callback = function(v)
+        Features.ESP = v
+    end,
+})
+EspFilterBox:AddToggle("EspPlayers", {
+    Text = "Players ESP",
+    Default = true,
+    Callback = function(v)
+        Features.EspPlayers = v
+    end,
+})
+EspFilterBox:AddToggle("EspBoss", {
+    Text = "Boss ESP",
+    Default = true,
+    Callback = function(v)
+        Features.EspBoss = v
+    end,
+})
+EspFilterBox:AddToggle("EspTeamCheck", {
+    Text = "Team Check (skip teammates)",
+    Default = false,
+    Callback = function(v)
+        Features.EspTeamCheck = v
+    end,
+})
+EspFilterBox:AddSlider("EspMaxDistance", {
+    Text = "ESP Max Distance",
+    Default = 1000,
+    Min = 50,
+    Max = 5000,
+    Rounding = 0,
+    Suffix = " studs",
+    Callback = function(v)
+        Config.EspMaxDistance = v
+    end,
+})
+
+EspVisualBox:AddToggle("EspBoxes", {
+    Text = "Boxes",
+    Default = true,
+    Callback = function(v)
+        Features.EspBoxes = v
+    end,
+})
+EspVisualBox:AddToggle("EspNames", {
+    Text = "Names",
+    Default = true,
+    Callback = function(v)
+        Features.EspNames = v
+    end,
+})
+EspVisualBox:AddToggle("EspHealth", {
+    Text = "Health Bars",
+    Default = true,
+    Callback = function(v)
+        Features.EspHealth = v
+    end,
+})
+EspVisualBox:AddToggle("EspDistance", {
+    Text = "Distance + HP Text",
+    Default = true,
+    Callback = function(v)
+        Features.EspDistance = v
+    end,
+})
+EspVisualBox:AddToggle("EspTracers", {
+    Text = "Tracers",
+    Default = false,
+    Callback = function(v)
+        Features.EspTracers = v
+    end,
+})
+EspVisualBox:AddSlider("EspBoxThickness", {
+    Text = "Box / Tracer Thickness",
+    Default = 2,
+    Min = 1,
+    Max = 8,
+    Rounding = 0,
+    Suffix = "px",
+    Callback = function(v)
+        Config.EspBoxThickness = v
+    end,
+})
+EspVisualBox:AddSlider("EspTextSize", {
+    Text = "Text Size",
+    Default = 16,
+    Min = 8,
+    Max = 36,
+    Rounding = 0,
+    Suffix = "px",
+    Callback = function(v)
+        Config.EspTextSize = v
+    end,
+})
+EspVisualBox:AddSlider("EspTransparency", {
+    Text = "ESP Transparency",
+    Default = 0.15,
+    Min = 0,
+    Max = 0.9,
+    Rounding = 2,
+    Callback = function(v)
+        Config.EspTransparency = v
+    end,
+})
+EspVisualBox:AddLabel("Player ESP Color"):AddColorPicker("EspPlayerColorPicker", {
+    Default = toColor3(Config.EspPlayerColor, Color3.fromRGB(50, 170, 255)),
+    Title = "Player ESP Color",
+    Transparency = 0.2,
+    Callback = function(c)
+        Config.EspPlayerColor = fromColor3(c)
+    end,
+})
+EspVisualBox:AddLabel("Boss ESP Color"):AddColorPicker("EspBossColorPicker", {
+    Default = toColor3(Config.EspBossColor, Color3.fromRGB(255, 70, 70)),
+    Title = "Boss ESP Color",
+    Transparency = 0.2,
+    Callback = function(c)
+        Config.EspBossColor = fromColor3(c)
+    end,
+})
+EspVisualBox:AddLabel("Text Color"):AddColorPicker("EspTextColorPicker", {
+    Default = toColor3(Config.EspTextColor, Color3.new(1, 1, 1)),
+    Title = "ESP Text Color",
+    Transparency = 0.2,
+    Callback = function(c)
+        Config.EspTextColor = fromColor3(c)
+    end,
+})
+EspVisualBox:AddLabel("Tracer Color"):AddColorPicker("EspTracerColorPicker", {
+    Default = toColor3(Config.EspTracerColor, Color3.fromRGB(220, 220, 220)),
+    Title = "ESP Tracer Color",
+    Transparency = 0.2,
+    Callback = function(c)
+        Config.EspTracerColor = fromColor3(c)
+    end,
+})
+
+-- Abilities
+AbilityBox:AddToggle("UseAbilities", {
+    Text = "Auto Use Abilities",
+    Default = false,
+    Tooltip = "Automatically presses your current class's equipped ability keys when their cooldowns are ready.",
+    Callback = function(v)
+        Features.UseAbilities = v
+    end,
+})
+AbilityBox:AddToggle("AbilityCombatOnly", {
+    Text = "Only Use In Combat (enemy nearby)",
+    Default = true,
+    Tooltip = "Only triggers abilities while a boss enemy is within Ability Range.",
+    Callback = function(v)
+        Features.AbilityCombatOnly = v
+    end,
+})
+AbilityBox:AddToggle("AbilityRespectUniversal", {
+    Text = "Respect Universal Cooldown",
+    Default = true,
+    Tooltip = "Waits for the game's UniversalCooldown flag to clear before firing the next ability. Recommended for anticheat safety.",
+    Callback = function(v)
+        Features.AbilityRespectUniversal = v
+    end,
+})
+AbilityBox:AddSlider("AbilityInterval", {
+    Text = "Ability Press Interval",
+    Default = 0.6,
+    Min = 0.2,
+    Max = 5,
+    Rounding = 2,
+    Suffix = "s",
+    Callback = function(v)
+        Config.AbilityInterval = v
+    end,
+})
+AbilityBox:AddSlider("AbilityRange", {
+    Text = "Ability Combat Range",
+    Default = 120,
+    Min = 10,
+    Max = 2000,
+    Rounding = 0,
+    Suffix = " studs",
+    Callback = function(v)
+        Config.AbilityRange = v
+    end,
+})
+AbilityBox:AddInput("AbilityKeysInput", {
+    Text = "Ability Keys To Auto Press",
+    Default = "1,2,3,4,5,6,7,8,9,Z,X,C,V,F,R",
+    Placeholder = "1,2,3,Z,X,C,V,F,R",
+    Finished = true,
+    ClearTextOnFocus = false,
+    Callback = function(v)
+        Config.AbilityKeys = tostring(v or "")
+        abilityCache.at = 0
+    end,
+})
+AbilityBox:AddLabel("Only keys that map to a real equipped ability for your current class/weapon are pressed. Cooldowns are checked from PlayerStats.", true)
+AbilityInfoBox:AddLabel("Current class abilities update below. The auto loop fires one ready ability per interval and never spams through UniversalCooldown while 'Respect Universal Cooldown' is on.", true)
+AbilityStatusLabel = AbilityInfoBox:AddLabel("Current class abilities: waiting...", true)
 
 -- Movement
 MoveBox:AddToggle("Speed", {
@@ -1879,12 +3393,23 @@ FarmBox:AddSlider("FarmOrbitRadiusSlider", {
         Config.FarmOrbitRadius = v
     end,
 })
-FarmBox:AddLabel("Select the boss to farm above. Auto Farm readies, retries, orbits the boss with native Humanoid movement and attacks in range with real M1s. Match servers take their boss from the lobby, so Auto Farm fights whenever the current match matches your pick (or Any Boss).", true)
+FarmBox:AddSlider("FarmAttackRangeSlider", {
+    Text = "Auto Farm Attack Range",
+    Default = 14,
+    Min = 6,
+    Max = 40,
+    Rounding = 0,
+    Suffix = " studs",
+    Callback = function(v)
+        Config.FarmAttackRange = v
+    end,
+})
+FarmBox:AddLabel("Select the boss to farm above. Auto Farm readies, retries, orbits the boss with native Humanoid movement and attacks in range with real M1s. Pair with Auto Use Abilities and Kill Aura for faster clears.", true)
 
 SecBox:AddToggle("BlockAnticheat", {
-    Text = "Block Anticheat (Clean Heartbeats)",
+    Text = "Block Anticheat (Exact Clean Heartbeats)",
     Default = true,
-    Tooltip = "Blocks Modules.Anticheat Events.Flag calls and replaces them with bare clean heartbeats at the same cadence.",
+    Tooltip = "Blocks Modules.Anticheat Events.Flag calls and replaces them with bare clean heartbeats at the exact original cadence (500 x 0.25s + 2 x 0.9s + 7.5s).",
     Callback = function(v)
         Features.BlockAnticheat = v
     end,
@@ -1925,28 +3450,290 @@ SecBox:AddButton({
 })
 StaffLabel = SecBox:AddLabel("Staff scan: waiting...", true)
 
--- Info
-InfoBox:AddLabel("Made By Epileptic Hurts | v2.2.0", true)
-InfoBox:AddDivider()
-InfoBox:AddLabel("AC bypass: Anticheat Flag calls blocked + clean bare heartbeats spoofed at the original cadence (2 x 0.9s + 7.5s); no _G.f/_G.e/_G.g writes; no teleports; movement capped under 60 studs/0.3s.", true)
-InfoBox:AddLabel("Auto Parry hooks Normal.Deflection and fires one real E press per real window (never E2, so holds complete; fake p8=3 windows skipped).", true)
-InfoBox:AddLabel("Hitbox Extender wraps GameServices.ConvertToHitbox for every player attack (M1 + all abilities) sent to Enemies.", true)
-InfoBox:AddLabel("Aimbot uses workspace raycasts for line-of-sight. Kill Aura and Auto Farm use real M1 inputs with no direct DamageEnemy remote spam.", true)
-InfoBox:AddLabel("Auto Farm orbits the selected boss with native Humanoid:MoveTo (no teleports or extra movers) and attacks in range with real M1s.", true)
-InfoBox:AddLabel("Godmode drops Events.DamagePlayerClient reports and local Humanoid:TakeDamage so boss hits never reach the server; no i-frame stat changes.", true)
-InfoBox:AddLabel("Buff restores saved stats when toggled off. Sethiddenstack is applied to all hub loops when supported.", true)
-InfoBox:AddLabel("Boss dropdown is the Auto Farm target filter; the Match server's SelectedBoss is server-owned and chosen in the lobby.", true)
+-- Config
+ConfigBox:AddInput("ConfigProfileInput", {
+    Text = "Profile Name",
+    Default = "default",
+    Placeholder = "default",
+    Finished = true,
+    ClearTextOnFocus = false,
+    Callback = function(v)
+        local name = tostring(v or ""):gsub("%s+", "_")
+        if name == "" then
+            name = "default"
+        end
+        Config.ConfigProfile = name
+    end,
+})
+ConfigBox:AddToggle("AutoSaveConfig", {
+    Text = "Auto Save Changes",
+    Default = true,
+    Tooltip = "Automatically writes the active profile to workspace/" .. CONFIG_FILE .. " when settings change.",
+    Callback = function(v)
+        Config.AutoSaveConfig = v
+    end,
+})
+ConfigBox:AddToggle("AutoLoadConfig", {
+    Text = "Auto Load Last Profile On Execute",
+    Default = true,
+    Tooltip = "Loads the last saved profile automatically when the script is executed again.",
+    Callback = function(v)
+        Config.AutoLoadConfig = v
+    end,
+})
+ConfigBox:AddButton({
+    Text = "Save Config Profile",
+    Func = function()
+        saveProfile(Config.ConfigProfile)
+    end,
+})
+ConfigBox:AddButton({
+    Text = "Load Config Profile",
+    Func = function()
+        loadProfile(Config.ConfigProfile)
+    end,
+})
+ConfigBox:AddButton({
+    Text = "Delete Config Profile",
+    Func = function()
+        deleteProfile(Config.ConfigProfile)
+    end,
+})
+ConfigBox:AddButton({
+    Text = "Reset To Defaults",
+    Func = function()
+        resetDefaults()
+    end,
+})
+ConfigStatusLabel = ConfigBox:AddLabel("Config: ready", true)
 
-MenuBox:AddButton({
+ConfigInfoBox:AddLabel("Configs save every slider, toggle, dropdown, input and ESP color into a named profile at workspace/" .. CONFIG_FILE .. ". Change the Profile Name, hit Save Config Profile, and load it any time. Auto Save writes changes within a few seconds; Auto Load applies your last profile on execute.", true)
+ConfigInfoBox:AddLabel("Use one profile per boss/class or keep a single 'default' profile. Reset To Defaults restores the original settings and saves the current profile when Auto Save is on.", true)
+
+-- Info + Utility
+InfoBox:AddLabel("Made By Epileptic Hurts | v3.0.0", true)
+InfoBox:AddDivider()
+InfoBox:AddLabel("AC bypass: all Anticheat Events.Flag calls swallowed; bare clean heartbeats spoofed at exact cadence (500 x 0.25s + 2 x 0.9s + 7.5s); no _G.f/_G.e/_G.g writes; no teleports; movement capped under 60 studs/0.3s.", true)
+InfoBox:AddLabel("Hitbox Extender wraps GameServices.ConvertToHitbox for M1 + all abilities with Multiplier (1-15x), 15x, and Infinite arena-wide modes; originals restored on disable.", true)
+InfoBox:AddLabel("Kill Aura uses real M1 inputs with a 0-1000 hit budget and server-safe bypass pacing (>= 0.30s + jitter).", true)
+InfoBox:AddLabel("ESP draws boxes, names, health bars, distance/HP and tracers for players and bosses with full color/size/distance/team customization.", true)
+InfoBox:AddLabel("Auto Use Abilities reads your current class/weapon ability keys and presses them when their cooldown flags and UniversalCooldown are clear.", true)
+InfoBox:AddLabel("Auto Parry hooks Normal.Deflection and fires one real E press per real window (never E2; fake p8=3 windows skipped).", true)
+InfoBox:AddLabel("Auto Farm uses native Humanoid:MoveTo orbit with no teleports or extra movers, plus auto ready/retry and real M1 attacks.", true)
+InfoBox:AddLabel("Godmode drops Events.DamagePlayerClient reports and local Humanoid:TakeDamage; no i-frame stat changes. Buff restores saved stats when toggled off.", true)
+InfoBox:AddDivider()
+BossInfoLabel = InfoBox:AddLabel("Match info: waiting...", true)
+StatsLabel = InfoBox:AddLabel("Stats: waiting...", true)
+
+UtilityMenuBox:AddToggle("AntiAFK", {
+    Text = "Anti-AFK (Prevent Idle Kick)",
+    Default = false,
+    Tooltip = "When Roblox fires the idle warning, simulates a harmless right-click to reset the idle timer.",
+    Callback = function(v)
+        Features.AntiAFK = v
+    end,
+})
+UtilityMenuBox:AddToggle("FpsBoost", {
+    Text = "FPS Boost (Disable Particles/Shadows)",
+    Default = false,
+    Tooltip = "Disables particle emitters, smoke, fire, sparks, trails, beams and GlobalShadows while on; restores originals when off.",
+    Callback = function(v)
+        Features.FpsBoost = v
+    end,
+})
+UtilityMenuBox:AddToggle("AntiKnockback", {
+    Text = "Anti-Knockback (Velocity Guard)",
+    Default = false,
+    Tooltip = "Clamps your velocity to 185 studs/s so boss knockback cannot push you past the 60 studs/0.3s anticheat limit.",
+    Callback = function(v)
+        Features.AntiKnockback = v
+    end,
+})
+UtilityMenuBox:AddToggle("RenderHitboxes", {
+    Text = "Show Game Hitboxes",
+    Default = false,
+    Tooltip = "Turns on MainValues.DisplayHitbox so the game renders attack hitboxes; restores original setting when off.",
+    Callback = function(v)
+        Features.RenderHitboxes = v
+    end,
+})
+UtilityMenuBox:AddButton({
     Text = "Unload Hub",
     Func = function()
         Library:Unload()
     end,
-    Tooltip = "Stops all loops, restores stats, removes UI.",
+    Tooltip = "Stops all loops, restores stats, closes ESP drawings, removes UI.",
 })
-MenuBox:AddLabel("Menu bind")
+UtilityMenuBox:AddLabel("Menu bind")
     :AddKeyPicker("MenuKeybind", { Default = "RightShift", NoUI = true, Text = "Menu keybind" })
 Library.ToggleKeybind = Library.Options.MenuKeybind
+
+-- ============================================================
+-- Startup config load + status loops
+-- ============================================================
+
+local startupStore = loadConfigStore()
+if startupStore and type(startupStore.Profiles) == "table" then
+    local startupName = startupStore.LastProfile
+    if type(startupName) ~= "string" or startupName == "" then
+        startupName = Config.ConfigProfile or "default"
+    end
+    local startupProfile = startupStore.Profiles[startupName]
+    if type(startupProfile) == "table" then
+        local allowLoad = true
+        if type(startupProfile.Config) == "table" and startupProfile.Config.AutoLoadConfig == false then
+            allowLoad = false
+        end
+        if allowLoad then
+            Config.ConfigProfile = startupName
+            applyProfile(startupProfile)
+            lastSavedSignature = makeConfigSignature()
+            local input = Library.Options and Library.Options.ConfigProfileInput
+            if input then
+                pcall(function()
+                    input:SetValue(startupName)
+                end)
+            end
+            setConfigStatus("Auto-loaded profile '" .. startupName .. "'")
+        else
+            setConfigStatus("Auto-load disabled; using defaults")
+        end
+    else
+        lastSavedSignature = makeConfigSignature()
+    end
+else
+    lastSavedSignature = makeConfigSignature()
+end
+
+task.spawn(function()
+    hideThread()
+    local lastAutoSave = os.clock()
+    while not Unloaded do
+        task.wait(2)
+        if Config.AutoSaveConfig and os.clock() - lastAutoSave >= 8 then
+            lastAutoSave = os.clock()
+            if lastSavedSignature ~= makeConfigSignature() then
+                pcall(function()
+                    saveProfile(Config.ConfigProfile or "default", true)
+                end)
+            end
+        end
+    end
+end)
+
+task.spawn(function()
+    hideThread()
+    local lastDealt = nil
+    local lastDealtAt = os.clock()
+    local dps = 0
+    while not Unloaded do
+        task.wait(0.5)
+        local now = os.clock()
+        local elapsed = now - lastDealtAt
+        lastDealtAt = now
+        local pd = nil
+        local dm = ReplicatedStorage:FindFirstChild("DataInMatch")
+        if dm then
+            pd = dm:FindFirstChild(tostring(LocalPlayer.UserId))
+        end
+        local totalDealt = 0
+        if pd then
+            local dmg = pd:FindFirstChild("DamageDealt")
+            if dmg and typeof(dmg.Value) == "number" then
+                totalDealt = dmg.Value
+            end
+        end
+        if lastDealt then
+            local inst = math.max(0, (totalDealt - lastDealt) / math.max(0.05, elapsed))
+            dps = dps * 0.5 + inst * 0.5
+        end
+        lastDealt = totalDealt
+
+        -- Kill Aura label
+        if KillAuraLabel then
+            local maxHits = math.clamp(math.floor(tonumber(Config.KillAuraMaxHits) or 0), 0, 1000)
+            local budget = maxHits == 0 and "Unlimited" or ("/" .. maxHits)
+            local text = string.format(
+                "Kill Aura hits: %d %s | Pacing: %s | Priority: %s",
+                Hub.Stats.KillAuraHits,
+                budget,
+                Config.KillAuraBypass ~= false and "Bypass (0.30s+)" or "Fast",
+                tostring(Config.KillAuraPriority or "Nearest")
+            )
+            pcall(function()
+                KillAuraLabel:SetText(text)
+            end)
+        end
+
+        -- Ability status label
+        if AbilityStatusLabel then
+            local okDesc, desc = pcall(describeAbilities)
+            if okDesc then
+                pcall(function()
+                    AbilityStatusLabel:SetText(desc)
+                end)
+            end
+        end
+
+        -- Match / boss HUD
+        if BossInfoLabel then
+            local parts = {}
+            local ch, hum = aliveCharacter()
+            local class = getClassName(ch) or "none"
+            local hpText = hum and string.format("%d/%d", math.ceil(hum.Health), math.ceil(hum.MaxHealth)) or "dead/none"
+            local lives = pd and pd:FindFirstChild("Lives")
+            local livesVal = lives and tostring(lives.Value) or "?"
+            local ln = string.format("%d", math.floor(totalDealt + 0.5))
+            table.insert(parts, string.format("HP %s | Class %s | Lives %s | DPS %d | Damage %s", hpText, class, livesVal, math.floor(dps + 0.5), ln))
+            local bossParts = {}
+            local gameFolder = Workspace:FindFirstChild("Game")
+            local enemiesFolder = gameFolder and gameFolder:FindFirstChild("Enemies")
+            if enemiesFolder then
+                for _, enemy in ipairs(enemiesFolder:GetChildren()) do
+                    if enemy:IsA("Model") then
+                        local ehum = enemy:FindFirstChildOfClass("Humanoid")
+                        if ehum and ehum.Health > 0 then
+                            table.insert(bossParts, string.format("%s %d/%d", enemy.Name, math.ceil(ehum.Health), math.ceil(ehum.MaxHealth)))
+                        end
+                    end
+                end
+            end
+            local timer = "?"
+            if MainValues then
+                local ts = MainValues:FindFirstChild("TimeStarted")
+                if ts and typeof(ts.Value) == "number" and ts.Value > 0 then
+                    local secs = math.max(0, math.floor(os.time() - ts.Value))
+                    if secs > 3600 then
+                        secs = math.max(0, math.floor(workspace:GetServerTimeNow() - ts.Value))
+                    end
+                    timer = string.format("%02d:%02d", math.floor(secs / 60), secs % 60)
+                end
+            end
+            local bossText = #bossParts > 0 and table.concat(bossParts, ", ") or "none"
+            table.insert(parts, string.format("Boss: %s | Selected: %s | Time %s", bossText, tostring(currentBoss() or "?"), timer))
+            pcall(function()
+                BossInfoLabel:SetText(table.concat(parts, "\n"))
+            end)
+        end
+
+        if StatsLabel then
+            local text = string.format(
+                "v%s | Flag sent %d / blocked %d | M1 %d | KA hits %d | Abilities %d | ESP %d | Staff %d",
+                Hub.Version,
+                Hub.Stats.FlagsSent,
+                Hub.Stats.FlagsBlocked,
+                Hub.Stats.M1Fired,
+                Hub.Stats.KillAuraHits,
+                Hub.Stats.AbilitiesUsed,
+                Hub.Stats.EspEntities,
+                #Hub.Staff
+            )
+            pcall(function()
+                StatsLabel:SetText(text)
+            end)
+        end
+    end
+end)
 
 Library:OnUnload(function()
     Unloaded = true
@@ -1961,9 +3748,28 @@ Library:OnUnload(function()
     restoreHitboxes()
     stopFly()
     stopFarmOrbit()
+    pcall(function()
+        RunService:UnbindFromRenderStep(espBindName)
+    end)
+    pcall(clearEsp)
+    if antiAfkConnection then
+        pcall(function()
+            antiAfkConnection:Disconnect()
+        end)
+    end
+    pcall(restoreFpsBoost)
+    if displayHitboxApplied and displayHitboxOriginal ~= nil then
+        local mv = ReplicatedStorage:FindFirstChild("MainValues")
+        local dh = mv and mv:FindFirstChild("DisplayHitbox")
+        if dh then
+            pcall(function()
+                dh.Value = displayHitboxOriginal
+            end)
+        end
+    end
     if getgenv and getgenv().EpilepticHurtsHub == Hub then
         getgenv().EpilepticHurtsHub = nil
     end
 end)
 
-Library:Notify("Epileptic Hurts v2 loaded. RightShift opens the menu.", 5)
+Library:Notify("Epileptic Hurts v3 loaded. RightShift opens the menu.", 5)
