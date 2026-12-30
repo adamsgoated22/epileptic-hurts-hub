@@ -1,4 +1,4 @@
-# Epileptic Hurts Hub v3 — Something Boss Fights
+# Epileptic Hurts Hub v3.1 — Something Boss Fights
 
 Made By Epileptic Hurts
 
@@ -22,7 +22,7 @@ Obsidian UI hub for **Something Boss Fights** (`Match`, place `15967321536`; Lob
   - **15x** — fixed 15x.
   - **Infinite** — expands hitboxes to 2000 studs (near engine max) to cover the whole arena.
   - Base sizes are cached once and restored when disabled.
-- **Kill Aura** — real M1 hits with **0–1000 hit budget** (`0 = unlimited`, auto-stops when reached), range/interval sliders, **Nearest / Lowest HP** priority, and **Bypass Pacing** (default on: enforces `>= 0.30s + jitter` so `DamageEnemy` is never spammed faster than the game allows).
+- **Kill Aura** — real M1 hits with **0–1000 hit budget** (`0 = unlimited`, auto-stops when reached), range/interval sliders, **Nearest / Lowest HP** priority, and **always-on Bypass Pacing** (`>= 0.30s + jitter` so `DamageEnemy` is never spammed faster than the game allows). Every M1 source (Auto M1, Kill Aura, Aimbot Fire, Auto Farm) shares the same `0.30s` gate.
 
 ### ESP (Players + Boss)
 - Master switch, separate **Players ESP** and **Boss ESP**, **Team Check**, max distance slider.
@@ -31,7 +31,7 @@ Obsidian UI hub for **Something Boss Fights** (`Match`, place `15967321536`; Lob
 - Color pickers for Player ESP, Boss ESP, Text and Tracers.
 
 ### Abilities
-- **Auto Use Abilities** — reads your current class/weapon ability keys from `DataInMatch` (falls back to `ClassModule`), checks each ability's `*_UnderCooldown` flag and `UniversalCooldown`, and presses the real key inputs.
+- **Auto Use Abilities** — reads your current class/weapon ability keys from `DataInMatch` (falls back to the current weapon's `ClassModule` map), checks each ability's `*_UnderCooldown` flag and `UniversalCooldown`, and presses the real key inputs with a **global throttle of at most one ability per interval**.
 - Toggles for combat-only usage and respecting `UniversalCooldown`, plus press interval, combat range and an editable ability-key filter.
 - Live status label showing your current class abilities and cooldown state.
 
@@ -51,21 +51,23 @@ Obsidian UI hub for **Something Boss Fights** (`Match`, place `15967321536`; Lob
 - **Named profiles** saved to `workspace/EpilepticHurtsHub/configs.json` using executor `writefile`/`readfile`.
 - Saves every toggle, slider, dropdown, input and ESP color.
 - **Save / Load / Delete / Reset To Defaults** buttons.
-- **Auto Save** (writes changes within seconds) and **Auto Load** (loads your last profile on execute).
+- **Auto Save** (writes changes within seconds and flushes pending changes on unload) and **Auto Load** (loads your last profile on execute).
 
 ### Utility & Info
 - **Anti-AFK** — resets the idle timer using VirtualUser when Roblox fires the idle warning.
 - **FPS Boost** — disables particles/smoke/fire/sparks/trails/beams and GlobalShadows while on; restores originals when off.
 - **Anti-Knockback (Velocity Guard)** — clamps velocity to 185 studs/s so boss knockback stays under the 60 studs/0.3s anticheat threshold.
 - **Show Game Hitboxes** — toggles `MainValues.DisplayHitbox`.
+- **Fullbright (Night Vision)** — client-only lighting and fog override with a brightness slider; originals restored when off/unloaded.
 - Info tab: live HP/class/lives/DPS/damage, boss HP, selected boss, match timer, and hub stats (flags sent/blocked, M1s, Kill Aura hits, abilities used, ESP entities, staff flagged).
 
-## Safety / Anticheat
-- Client `Modules.Anticheat` reports only through `Events.Flag`. The hub blocks every original `Events.Flag` call and substitutes bare clean heartbeats at the exact original cadence: `500 × 0.25s` + `2 × 0.9s` + `1 × 7.5s`.
+## Safety / Anticheat (always on, not toggleable)
+- Client `Modules.Anticheat` (221 lines, fully scanned) reports only through `Events.Flag`. Its real heartbeat loops are `1 × 0.25s` + `2 × 0.9s` + `1 × 7.5s`, all forever, plus one extra Flag only if 0.3s displacement exceeds 60 studs. The hub swallows every original `Events.Flag` call and substitutes bare clean heartbeats at that exact cadence forever.
+- Profile loading can never disable the bypass, Adonis block, or `sethiddenstack` stealth — they are enforced on regardless of saved config.
 - Never writes `_G.f`, `_G.e` or `_G.g`.
-- No positional teleports. Speed, Fly, RollBoost and Anti-Knockback are capped under the client's 60 studs / 0.3s displacement threshold.
+- No positional teleports. Speed (`180`), Fly (`170`), RollBoost (`180`) and Anti-Knockback (`185`) are capped under the client's `60 studs / 0.3s` displacement threshold.
 - `sethiddenstack` is applied to hub loops when the executor supports it.
-- Uses game-native BindableEvent inputs and existing remotes; never double-fires `SendClientStamina`; Kill Aura bypass pacing avoids remote spam kicks.
+- Uses game-native BindableEvent inputs and existing remotes; never double-fires `SendClientStamina`; all M1 sources share a `0.30s` gate, Auto Use Abilities is globally throttled, and Retry has a 3s guard.
 
 ## Boss Selection Note
 `MainValues.SelectedBoss` in a Match server is server-owned and bosses are chosen in the separate lobby place (`15511184827`). The **Boss To Farm** dropdown selects which boss Auto Farm will act on; if the current match is a different boss, Auto Farm waits and notifies instead of wasting the run. Pick `Any Boss` to farm whatever the match uses.

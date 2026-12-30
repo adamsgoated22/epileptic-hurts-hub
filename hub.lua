@@ -1,15 +1,17 @@
 -- Made By Epileptic Hurts
--- Something Boss Fights Hub v3 | Obsidian UI
+-- Something Boss Fights Hub v3.1 | Obsidian UI
 -- Features: Infinite Stamina, Auto Parry, Auto Perfect Parry, Godmode, Buff, Damage Multiplier,
 -- Auto M1, Auto Roll + Roll Extender, Hitbox Extender (Multiplier / 15x / Infinite),
--- AimBot Raycast, Kill Aura (0-1000 hit budget + bypass pacing), Player & Boss ESP,
+-- AimBot Raycast, Kill Aura (0-1000 hit budget + always-on bypass pacing), Player & Boss ESP,
 -- Auto Use Abilities, Speed, Fly, No Cooldowns, Auto Ready, Auto Retry, Auto Farm,
--- Staff/Mod/Owner scan, Anti-AFK, FPS Boost, Anti-Knockback, Hitbox Render, Config profiles,
--- Block Anticheat (exact clean heartbeat spoof), Adonis remote block, Sethiddenstack stealth.
+-- Staff/Mod/Owner scan, Anti-AFK, FPS Boost, Fullbright, Anti-Knockback, Hitbox Render,
+-- Config profiles, always-on Anticheat bypass (exact clean heartbeat spoof), Adonis remote
+-- block and sethiddenstack stealth.
 --
 -- Client Modules.Anticheat is neutralized without killing the Events.Flag proof-of-life:
 -- its Flag calls are blocked and replaced with bare clean heartbeats at the exact original
--- cadence (500 x 0.25s + 2 x 0.9s + 1 x 7.5s). No _G.f/_G.e/_G.g writes. No teleports.
+-- cadence (1 x 0.25s + 2 x 0.9s + 1 x 7.5s, forever, plus the Z9 displacement check
+-- never triggers because movement is capped). No _G.f/_G.e/_G.g writes. No teleports.
 -- Speed/Fly/Roll are capped so displacement stays below 60 studs per 0.3s.
 -- Damage/Defense buffs are capped inside ranges the game's own classes reach legitimately.
 
@@ -85,6 +87,14 @@ local Features = {
     FpsBoost = false,
     AntiKnockback = false,
     RenderHitboxes = false,
+    Fullbright = false,
+    BlockAnticheat = true,
+    BlockAdonis = true,
+    Stealth = true,
+}
+
+-- These three are never user-configurable: they are always enforced on.
+local ALWAYS_ON_FEATURES = {
     BlockAnticheat = true,
     BlockAdonis = true,
     Stealth = true,
@@ -101,16 +111,16 @@ local Config = {
     HitboxMode = "Multiplier",
     RollDistance = 1,
     RollDelay = 1.05,
-    M1Delay = 0.15,
+    M1Delay = 0.30,
     AimbotRange = 400,
     KillAuraRange = 35,
-    KillAuraDelay = 0.15,
+    KillAuraDelay = 0.30,
     KillAuraMaxHits = 0,
     KillAuraBypass = true,
     KillAuraPriority = "Nearest",
     WalkSpeed = 80,
     FlySpeed = 80,
-    FarmBoss = "",
+    FarmBoss = "Any Boss",
     FarmOrbitRadius = 9,
     FarmAttackRange = 14,
     AbilityInterval = 0.6,
@@ -127,6 +137,7 @@ local Config = {
     ConfigProfile = "default",
     AutoSaveConfig = true,
     AutoLoadConfig = true,
+    FullbrightBrightness = 2,
 }
 
 local DEFAULT_FEATURES = {}
@@ -149,6 +160,8 @@ Config.FarmBoss = "Any Boss"
 DEFAULT_CONFIG.FarmBoss = "Any Boss"
 Config.ConfigProfile = "default"
 DEFAULT_CONFIG.ConfigProfile = "default"
+Config.KillAuraBypass = true
+DEFAULT_CONFIG.KillAuraBypass = true
 
 local Unloaded = false
 local WindowCreated = false
@@ -160,7 +173,7 @@ local StatsLabel = nil
 local ConfigStatusLabel = nil
 
 local Hub = {
-    Version = "3.0.0",
+    Version = "3.1.0",
     Features = Features,
     Config = Config,
     DeflectionHooked = false,
@@ -190,9 +203,6 @@ if getgenv then
 end
 
 local function hideThread(thread)
-    if not Features.Stealth then
-        return
-    end
     if type(sethiddenstack) ~= "function" then
         return
     end
@@ -342,7 +352,7 @@ local function installNamecallHook()
             end
         end
 
-        if self == Events.Flag and (method == "FireServer" or method == "InvokeServer") and Features.BlockAnticheat then
+        if self == Events.Flag and (method == "FireServer" or method == "InvokeServer") then
             if cleanFlagAllowance > 0 then
                 cleanFlagAllowance -= 1
                 return oldNamecall(self, ...)
@@ -351,7 +361,7 @@ local function installNamecallHook()
             return nil
         end
 
-        if Features.BlockAdonis and (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
+        if (method == "FireServer" or method == "InvokeServer") and typeof(self) == "Instance" then
             local className = self.ClassName
             if className == "RemoteEvent" or className == "RemoteFunction" then
                 if isAdonisRemote(self) then
@@ -373,14 +383,14 @@ end
 installNamecallHook()
 
 -- Clean bare heartbeats at the same cadence as Modules.Anticheat.
--- Original Anticheat Flag calls are swallowed while BlockAnticheat is on.
--- Modules.Anticheat's real Flag loops:
---   1) 500 calls every 0.25s (then stops)
---   2) two loops firing every 0.9s forever
---   3) main loop firing every 75 * 0.1s = 7.5s forever
+-- Original Anticheat Flag calls are always swallowed (bypass is always on).
+-- Modules.Anticheat's real Flag loops (verified live, 221 lines):
+--   1) one loop firing every 0.25s forever (fires immediately on start)
+--   2) two loops firing every 0.9s forever (fire immediately on start)
+--   3) main M() loop firing every 75 * 0.1s = 7.5s forever (first after 7.5s)
 --   4) one extra Flag only when a 0.3s displacement exceeds 60 studs (we stay under it)
 local function sendCleanFlag()
-    if not Hub.NamecallHooked or not Features.BlockAnticheat then
+    if not Hub.NamecallHooked then
         return
     end
     cleanFlagAllowance += 1
@@ -398,20 +408,17 @@ end
 task.spawn(function()
     hideThread()
     local periods = { 0.25, 0.9, 0.9, 7.5 }
-    local limits = { 500, math.huge, math.huge, math.huge }
-    local acc = { 0, 0, 0, 0 }
-    local sent = { 0, 0, 0, 0 }
+    -- Start phases: the 0.25s and both 0.9s loops fire immediately on load in the
+    -- original module; the main loop fires its first heartbeat after 7.5s.
+    local acc = { 0.25, 0.9, 0.9, 0 }
     while not Unloaded do
         local dt = task.wait(0.02)
-        if Features.BlockAnticheat and Hub.NamecallHooked then
+        if Hub.NamecallHooked then
             for i = 1, #periods do
-                if sent[i] < limits[i] then
-                    acc[i] += dt
-                    if acc[i] >= periods[i] then
-                        acc[i] -= periods[i]
-                        sent[i] += 1
-                        sendCleanFlag()
-                    end
+                acc[i] += dt
+                while acc[i] >= periods[i] do
+                    acc[i] -= periods[i]
+                    sendCleanFlag()
                 end
             end
         else
@@ -611,9 +618,9 @@ end
 
 local function fireM1()
     local now = os.clock()
-    -- With No Cooldowns the client gate is cleared; still keep M1 at natural speed
-    -- (the fastest normal M1 gate is 0.3s) so no extra remote traffic is generated.
-    local minGap = Features.NoCooldowns and 0.30 or 0.05
+    -- Always keep M1 at natural/server-safe speed (>= 0.30s) regardless of No Cooldowns
+    -- so stacked loops (Auto M1, Kill Aura, Aimbot Fire, Auto Farm) can never spam.
+    local minGap = 0.30
     if now - lastM1At < minGap then
         return false
     end
@@ -1001,6 +1008,7 @@ end)
 -- ============================================================
 
 local function getTarget(maxDist, needLOS, lowestHealth)
+    -- maxDist in studs; needLOS raycasts for visibility; lowestHealth ranks by absolute HP.
     local ch = aliveCharacter()
     if not ch then
         return nil
@@ -1036,7 +1044,7 @@ local function getTarget(maxDist, needLOS, lowestHealth)
                     if visible then
                         local score = dist
                         if lowestHealth then
-                            score = hum.Health / math.max(1, hum.MaxHealth)
+                            score = hum.Health
                         end
                         if score < bestScore then
                             best = enemy
@@ -1107,7 +1115,7 @@ task.spawn(function()
                 end
                 if Features.AimbotFire then
                     fireAccum += dt
-                    if fireAccum >= 0.12 then
+                    if fireAccum >= 0.30 then
                         if fireM1() then
                             fireAccum = 0
                         end
@@ -1126,7 +1134,7 @@ task.spawn(function()
 end)
 
 -- Kill Aura: real M1 swings with a 0-1000 hit budget (0 = unlimited).
--- Bypass mode enforces server-safe pacing (>= 0.30s + small jitter) so the shared
+-- Bypass pacing is always enforced (>= 0.30s + small jitter) so the shared
 -- M1/NoCooldowns race never spams DamageEnemy faster than the game allows.
 task.spawn(function()
     hideThread()
@@ -1154,22 +1162,16 @@ task.spawn(function()
                         faceTarget(ch, target.part)
                     end
                     accum += dt
-                    if Config.KillAuraBypass ~= false then
-                        if jitter <= 0 then
-                            jitter = 0.30 + math.random() * 0.05
-                        end
-                        local delay = math.max(0.30, tonumber(Config.KillAuraDelay) or 0.15, jitter)
-                        if accum >= delay and ch and ch:GetAttribute("IsRolling") ~= true and fireM1() then
-                            accum = 0
-                            jitter = 0
-                            Hub.Stats.KillAuraHits += 1
-                        end
-                    else
-                        local delay = math.max(0.08, tonumber(Config.KillAuraDelay) or 0.15)
-                        if accum >= delay and ch and ch:GetAttribute("IsRolling") ~= true and fireM1() then
-                            accum = 0
-                            Hub.Stats.KillAuraHits += 1
-                        end
+                    -- Bypass pacing is always on: >= 0.30s + small random jitter so
+                    -- DamageEnemy is never spammed faster than the game allows.
+                    if jitter <= 0 then
+                        jitter = 0.30 + math.random() * 0.05
+                    end
+                    local delay = math.max(0.30, tonumber(Config.KillAuraDelay) or 0.30, jitter)
+                    if accum >= delay and ch and ch:GetAttribute("IsRolling") ~= true and fireM1() then
+                        accum = 0
+                        jitter = 0
+                        Hub.Stats.KillAuraHits += 1
                     end
                 else
                     accum = 0
@@ -1526,6 +1528,7 @@ local function renderEsp()
     Hub.Stats.EspEntities = count
 end
 
+local espConnection = nil
 if espAvailable then
     local okBind = pcall(function()
         RunService:BindToRenderStep(espBindName, Enum.RenderPriority.Camera.Value + 3, function()
@@ -1535,7 +1538,7 @@ if espAvailable then
         end)
     end)
     if not okBind then
-        RunService.RenderStepped:Connect(function()
+        espConnection = RunService.RenderStepped:Connect(function()
             if not Unloaded then
                 pcall(renderEsp)
             end
@@ -1548,7 +1551,7 @@ end
 -- ============================================================
 
 local abilityCache = { at = 0, class = "", weapon = 0, list = {} }
-local abilityNext = {}
+local lastAbilityAt = -100
 
 local function allowedAbilityKeys()
     local set = {}
@@ -1605,7 +1608,8 @@ local function getEquippedAbilities()
         if classModule then
             local ok, mod = pcall(require, classModule)
             if ok and type(mod) == "table" and type(mod.ClassStats) == "table" then
-                local maps = { mod.ClassStats.StartingAbilities_W1, mod.ClassStats.StartingAbilities_W2 }
+                local primary = mod.ClassStats["StartingAbilities_W" .. weapon]
+                local maps = { primary or mod.ClassStats.StartingAbilities_W1 }
                 for _, map in ipairs(maps) do
                     if type(map) == "table" then
                         for k, v in pairs(map) do
@@ -1678,20 +1682,21 @@ task.spawn(function()
                     local list = getEquippedAbilities()
                     local now = os.clock()
                     local interval = math.clamp(tonumber(Config.AbilityInterval) or 0.6, 0.2, 5)
-                    for _, entry in ipairs(list) do
-                        if (abilityNext[entry.key] or 0) <= now and abilityReady(entry) then
-                            abilityNext[entry.key] = now + interval
-                            fireInput(entry.key)
-                            Hub.Stats.AbilitiesUsed += 1
-                            break
+                    -- True global throttle: at most one ability press per interval.
+                    if now - lastAbilityAt >= interval then
+                        for _, entry in ipairs(list) do
+                            if abilityReady(entry) then
+                                lastAbilityAt = now
+                                fireInput(entry.key)
+                                Hub.Stats.AbilitiesUsed += 1
+                                break
+                            end
                         end
                     end
                 end
             end
         else
-            if next(abilityNext) ~= nil then
-                abilityNext = {}
-            end
+            lastAbilityAt = -100
         end
     end
 end)
@@ -1849,6 +1854,51 @@ task.spawn(function()
             end)
         end
     end
+end)
+
+-- Fullbright: client-only lighting override, fully restored when disabled/unloaded.
+local fullbrightOriginal = nil
+local function restoreFullbright()
+    if not fullbrightOriginal then
+        return
+    end
+    pcall(function()
+        Lighting.Brightness = fullbrightOriginal.Brightness
+        Lighting.Ambient = fullbrightOriginal.Ambient
+        Lighting.OutdoorAmbient = fullbrightOriginal.OutdoorAmbient
+        Lighting.FogStart = fullbrightOriginal.FogStart
+        Lighting.FogEnd = fullbrightOriginal.FogEnd
+    end)
+    fullbrightOriginal = nil
+end
+
+task.spawn(function()
+    hideThread()
+    while not Unloaded do
+        task.wait(0.4)
+        if Features.Fullbright then
+            if not fullbrightOriginal then
+                fullbrightOriginal = {
+                    Brightness = Lighting.Brightness,
+                    Ambient = Lighting.Ambient,
+                    OutdoorAmbient = Lighting.OutdoorAmbient,
+                    FogStart = Lighting.FogStart,
+                    FogEnd = Lighting.FogEnd,
+                }
+            end
+            local b = math.clamp(tonumber(Config.FullbrightBrightness) or 2, 0.5, 5)
+            pcall(function()
+                Lighting.Brightness = b
+                Lighting.Ambient = Color3.new(0.85, 0.85, 0.85)
+                Lighting.OutdoorAmbient = Color3.new(0.85, 0.85, 0.85)
+                Lighting.FogStart = 100000
+                Lighting.FogEnd = 100000
+            end)
+        elseif fullbrightOriginal then
+            restoreFullbright()
+        end
+    end
+    restoreFullbright()
 end)
 
 -- ============================================================
@@ -2543,10 +2593,14 @@ applyProfile = function(profile)
     end
     for k in pairs(DEFAULT_FEATURES) do
         local v = savedFeatures[k]
-        if type(v) == "boolean" then
+        if type(v) == "boolean" and not ALWAYS_ON_FEATURES[k] then
             Features[k] = v
         end
     end
+    for k in pairs(ALWAYS_ON_FEATURES) do
+        Features[k] = true
+    end
+    Config.KillAuraBypass = true
 
     local Options = Library and Library.Options
     if not Options then
@@ -2585,13 +2639,11 @@ applyProfile = function(profile)
         AutoReady = "AutoReady",
         AutoRetry = "AutoRetry",
         AutoFarm = "AutoFarm",
-        BlockAnticheat = "BlockAnticheat",
-        BlockAdonis = "BlockAdonis",
-        Stealth = "Stealth",
         AntiAFK = "AntiAFK",
         FpsBoost = "FpsBoost",
         AntiKnockback = "AntiKnockback",
         RenderHitboxes = "RenderHitboxes",
+        Fullbright = "Fullbright",
     }
     for optionId, featureKey in pairs(toggleBindings) do
         local opt = Options[optionId]
@@ -2603,7 +2655,6 @@ applyProfile = function(profile)
     end
 
     local configToggleBindings = {
-        KillAuraBypass = "KillAuraBypass",
         AutoSaveConfig = "AutoSaveConfig",
         AutoLoadConfig = "AutoLoadConfig",
     }
@@ -2637,6 +2688,7 @@ applyProfile = function(profile)
         RollDelaySlider = "RollDelay",
         FarmOrbitRadiusSlider = "FarmOrbitRadius",
         FarmAttackRangeSlider = "FarmAttackRange",
+        FullbrightBrightnessSlider = "FullbrightBrightness",
     }
     for optionId, configKey in pairs(sliderBindings) do
         local opt = Options[optionId]
@@ -2774,6 +2826,10 @@ resetDefaults = function()
     for k, v in pairs(DEFAULT_FEATURES) do
         Features[k] = v
     end
+    for k in pairs(ALWAYS_ON_FEATURES) do
+        Features[k] = true
+    end
+    Config.KillAuraBypass = true
     Config.ConfigProfile = "default"
     applyProfile({ Config = Config, Features = Features })
     setConfigStatus("Reset to defaults")
@@ -2799,7 +2855,7 @@ Hub.ClearESP = clearEsp
 -- ============================================================
 
 local Window = Library:CreateWindow({
-    Title = "Epileptic Hurts | Something Boss Fights v3",
+    Title = "Epileptic Hurts | Something Boss Fights v3.1",
     Footer = "Made By Epileptic Hurts | Obsidian",
     NotifySide = "Right",
 })
@@ -2825,10 +2881,10 @@ local AbilityInfoBox = AbilityTab:AddRightGroupbox("Ability Status", "boxes")
 local MoveBox = MoveTab:AddLeftGroupbox("Speed & Fly", "boxes")
 local RollBox = MoveTab:AddRightGroupbox("Roll & Cooldowns", "boxes")
 local FarmBox = AutoTab:AddLeftGroupbox("Lobby & Auto Farm", "boxes")
-local SecBox = AutoTab:AddRightGroupbox("Anticheat & Staff Scan", "boxes")
+local SecBox = AutoTab:AddRightGroupbox("Anticheat Status & Staff Scan", "boxes")
 local ConfigBox = ConfigTab:AddLeftGroupbox("Config Profiles", "boxes")
 local ConfigInfoBox = ConfigTab:AddRightGroupbox("Config Info", "boxes")
-local InfoBox = InfoTab:AddLeftGroupbox("Epileptic Hurts Hub v3", "boxes")
+local InfoBox = InfoTab:AddLeftGroupbox("Epileptic Hurts Hub v3.1", "boxes")
 local UtilityMenuBox = InfoTab:AddRightGroupbox("Utility & Menu", "boxes")
 
 -- Main / Survival
@@ -2975,18 +3031,7 @@ HitboxBox:AddSlider("BuffMultSlider", {
         Config.BuffMultiplier = v
     end,
 })
-HitboxBox:AddSlider("RollDistanceSlider", {
-    Text = "Roll Distance Extender (1x = vanilla)",
-    Default = 1,
-    Min = 1,
-    Max = 3,
-    Rounding = 2,
-    Suffix = "x",
-    Callback = function(v)
-        Config.RollDistance = v
-    end,
-})
-HitboxBox:AddLabel("Roll speed is internally capped at 180 studs/s (under 60 studs / 0.3s). Hitbox base sizes are saved once and restored when disabled.", true)
+HitboxBox:AddLabel("Hitbox base sizes are saved once and restored when disabled. All attack hitboxes stay capped at the engine-safe 2048 stud limit.", true)
 
 AimBox:AddToggle("AimbotFire", {
     Text = "Aimbot Auto Fire",
@@ -3019,10 +3064,10 @@ AimBox:AddSlider("KillAuraRange", {
     end,
 })
 AimBox:AddSlider("KillAuraDelay", {
-    Text = "Kill Aura Hit Interval",
-    Default = 0.15,
-    Min = 0.08,
-    Max = 0.6,
+    Text = "Kill Aura Hit Interval (bypass min 0.30s)",
+    Default = 0.30,
+    Min = 0.30,
+    Max = 0.8,
     Rounding = 2,
     Suffix = "s",
     Callback = function(v)
@@ -3040,14 +3085,7 @@ AimBox:AddSlider("KillAuraMaxHits", {
         Config.KillAuraMaxHits = math.floor(v)
     end,
 })
-AimBox:AddToggle("KillAuraBypass", {
-    Text = "Kill Aura Bypass Pacing",
-    Default = true,
-    Tooltip = "Enforces server-safe pacing (>= 0.30s + small jitter) so Kill Aura never spams DamageEnemy faster than the game allows.",
-    Callback = function(v)
-        Config.KillAuraBypass = v
-    end,
-})
+AimBox:AddLabel("Bypass pacing is always on: every Kill Aura hit waits >= 0.30s + random jitter so DamageEnemy is never spammed.", true)
 AimBox:AddDropdown("KillAuraPriorityDropdown", {
     Text = "Kill Aura Target Priority",
     Values = { "Nearest", "Lowest HP" },
@@ -3057,10 +3095,10 @@ AimBox:AddDropdown("KillAuraPriorityDropdown", {
     end,
 })
 AimBox:AddSlider("M1DelaySlider", {
-    Text = "Auto M1 Interval",
-    Default = 0.15,
-    Min = 0.05,
-    Max = 0.5,
+    Text = "Auto M1 Interval (min 0.30s)",
+    Default = 0.30,
+    Min = 0.30,
+    Max = 0.8,
     Rounding = 2,
     Suffix = "s",
     Callback = function(v)
@@ -3270,7 +3308,7 @@ AbilityBox:AddInput("AbilityKeysInput", {
     end,
 })
 AbilityBox:AddLabel("Only keys that map to a real equipped ability for your current class/weapon are pressed. Cooldowns are checked from PlayerStats.", true)
-AbilityInfoBox:AddLabel("Current class abilities update below. The auto loop fires one ready ability per interval and never spams through UniversalCooldown while 'Respect Universal Cooldown' is on.", true)
+AbilityInfoBox:AddLabel("Current class abilities update below. The auto loop fires at most ONE ready ability per interval (global throttle) and never spams through UniversalCooldown while 'Respect Universal Cooldown' is on.", true)
 AbilityStatusLabel = AbilityInfoBox:AddLabel("Current class abilities: waiting...", true)
 
 -- Movement
@@ -3313,6 +3351,18 @@ MoveBox:AddSlider("FlySpeedSlider", {
     end,
 })
 
+RollBox:AddSlider("RollDistanceSlider", {
+    Text = "Roll Distance Extender (1x = vanilla)",
+    Default = 1,
+    Min = 1,
+    Max = 3,
+    Rounding = 2,
+    Suffix = "x",
+    Callback = function(v)
+        Config.RollDistance = v
+    end,
+})
+RollBox:AddLabel("Roll speed is internally capped at 180 studs/s (under 60 studs / 0.3s).", true)
 RollBox:AddSlider("RollDelaySlider", {
     Text = "Auto Roll Interval (game gate is ~1.0s)",
     Default = 1.05,
@@ -3406,30 +3456,11 @@ FarmBox:AddSlider("FarmAttackRangeSlider", {
 })
 FarmBox:AddLabel("Select the boss to farm above. Auto Farm readies, retries, orbits the boss with native Humanoid movement and attacks in range with real M1s. Pair with Auto Use Abilities and Kill Aura for faster clears.", true)
 
-SecBox:AddToggle("BlockAnticheat", {
-    Text = "Block Anticheat (Exact Clean Heartbeats)",
-    Default = true,
-    Tooltip = "Blocks Modules.Anticheat Events.Flag calls and replaces them with bare clean heartbeats at the exact original cadence (500 x 0.25s + 2 x 0.9s + 7.5s).",
-    Callback = function(v)
-        Features.BlockAnticheat = v
-    end,
-})
-SecBox:AddToggle("BlockAdonis", {
-    Text = "Bypass & Block Adonis",
-    Default = true,
-    Tooltip = "Blocks Adonis/Kronos client remotes and keeps movement velocity-capped with hidden stacks.",
-    Callback = function(v)
-        Features.BlockAdonis = v
-    end,
-})
-SecBox:AddToggle("Stealth", {
-    Text = "Sethiddenstack Stealth",
-    Default = true,
-    Tooltip = "Applies sethiddenstack('protect') to the hub's threads when the executor supports it.",
-    Callback = function(v)
-        Features.Stealth = v
-    end,
-})
+SecBox:AddLabel("Anticheat bypass: ALWAYS ON", true)
+SecBox:AddLabel("All Modules.Anticheat Events.Flag calls are swallowed and replaced with bare clean heartbeats at the exact original cadence (0.25s + 2 x 0.9s + 7.5s, forever). No _G.f/_G.e/_G.g writes, no teleports.", true)
+SecBox:AddLabel("Adonis/Kronos remote block: ALWAYS ON", true)
+SecBox:AddLabel("Sethiddenstack stealth: ALWAYS ON (applied to every hub loop when supported)", true)
+SecBox:AddDivider()
 SecBox:AddButton({
     Text = "Scan Staff / Mods / Owners Now",
     Func = function()
@@ -3511,13 +3542,13 @@ ConfigInfoBox:AddLabel("Configs save every slider, toggle, dropdown, input and E
 ConfigInfoBox:AddLabel("Use one profile per boss/class or keep a single 'default' profile. Reset To Defaults restores the original settings and saves the current profile when Auto Save is on.", true)
 
 -- Info + Utility
-InfoBox:AddLabel("Made By Epileptic Hurts | v3.0.0", true)
+InfoBox:AddLabel("Made By Epileptic Hurts | v3.1.0", true)
 InfoBox:AddDivider()
-InfoBox:AddLabel("AC bypass: all Anticheat Events.Flag calls swallowed; bare clean heartbeats spoofed at exact cadence (500 x 0.25s + 2 x 0.9s + 7.5s); no _G.f/_G.e/_G.g writes; no teleports; movement capped under 60 studs/0.3s.", true)
+InfoBox:AddLabel("AC bypass (always on): every Anticheat Events.Flag call is swallowed; bare clean heartbeats spoofed at the exact cadence (0.25s + 2 x 0.9s + 7.5s, forever); no _G.f/_G.e/_G.g writes; no teleports; all movement capped under 60 studs/0.3s.", true)
 InfoBox:AddLabel("Hitbox Extender wraps GameServices.ConvertToHitbox for M1 + all abilities with Multiplier (1-15x), 15x, and Infinite arena-wide modes; originals restored on disable.", true)
-InfoBox:AddLabel("Kill Aura uses real M1 inputs with a 0-1000 hit budget and server-safe bypass pacing (>= 0.30s + jitter).", true)
+InfoBox:AddLabel("Kill Aura uses real M1 inputs with a 0-1000 hit budget, Nearest/Lowest HP priority and always-on bypass pacing (>= 0.30s + jitter). All M1 sources share the same 0.30s gate.", true)
 InfoBox:AddLabel("ESP draws boxes, names, health bars, distance/HP and tracers for players and bosses with full color/size/distance/team customization.", true)
-InfoBox:AddLabel("Auto Use Abilities reads your current class/weapon ability keys and presses them when their cooldown flags and UniversalCooldown are clear.", true)
+InfoBox:AddLabel("Auto Use Abilities reads your current class/weapon ability keys and presses at most one ready ability per interval when its cooldown flags and UniversalCooldown are clear.", true)
 InfoBox:AddLabel("Auto Parry hooks Normal.Deflection and fires one real E press per real window (never E2; fake p8=3 windows skipped).", true)
 InfoBox:AddLabel("Auto Farm uses native Humanoid:MoveTo orbit with no teleports or extra movers, plus auto ready/retry and real M1 attacks.", true)
 InfoBox:AddLabel("Godmode drops Events.DamagePlayerClient reports and local Humanoid:TakeDamage; no i-frame stat changes. Buff restores saved stats when toggled off.", true)
@@ -3555,6 +3586,24 @@ UtilityMenuBox:AddToggle("RenderHitboxes", {
     Tooltip = "Turns on MainValues.DisplayHitbox so the game renders attack hitboxes; restores original setting when off.",
     Callback = function(v)
         Features.RenderHitboxes = v
+    end,
+})
+UtilityMenuBox:AddToggle("Fullbright", {
+    Text = "Fullbright (Night Vision)",
+    Default = false,
+    Tooltip = "Client-only lighting override: brightens dark arenas and removes fog while on; restores original lighting when off/unloaded.",
+    Callback = function(v)
+        Features.Fullbright = v
+    end,
+})
+UtilityMenuBox:AddSlider("FullbrightBrightnessSlider", {
+    Text = "Fullbright Brightness",
+    Default = 2,
+    Min = 0.5,
+    Max = 5,
+    Rounding = 1,
+    Callback = function(v)
+        Config.FullbrightBrightness = v
     end,
 })
 UtilityMenuBox:AddButton({
@@ -3654,10 +3703,9 @@ task.spawn(function()
             local maxHits = math.clamp(math.floor(tonumber(Config.KillAuraMaxHits) or 0), 0, 1000)
             local budget = maxHits == 0 and "Unlimited" or ("/" .. maxHits)
             local text = string.format(
-                "Kill Aura hits: %d %s | Pacing: %s | Priority: %s",
+                "Kill Aura hits: %d %s | Pacing: Bypass (0.30s+) | Priority: %s",
                 Hub.Stats.KillAuraHits,
                 budget,
-                Config.KillAuraBypass ~= false and "Bypass (0.30s+)" or "Fast",
                 tostring(Config.KillAuraPriority or "Nearest")
             )
             pcall(function()
@@ -3736,6 +3784,12 @@ task.spawn(function()
 end)
 
 Library:OnUnload(function()
+    -- Save pending config changes before we reset Features.
+    if Config.AutoSaveConfig and lastSavedSignature ~= makeConfigSignature() then
+        pcall(function()
+            saveProfile(Config.ConfigProfile or "default", true)
+        end)
+    end
     Unloaded = true
     for key, val in pairs(Features) do
         if type(val) == "boolean" then
@@ -3748,9 +3802,19 @@ Library:OnUnload(function()
     restoreHitboxes()
     stopFly()
     stopFarmOrbit()
+    restoreFullbright()
     pcall(function()
         RunService:UnbindFromRenderStep(espBindName)
     end)
+    pcall(function()
+        RunService:UnbindFromRenderStep("EH_AimCamera")
+    end)
+    if espConnection then
+        pcall(function()
+            espConnection:Disconnect()
+        end)
+        espConnection = nil
+    end
     pcall(clearEsp)
     if antiAfkConnection then
         pcall(function()
@@ -3772,4 +3836,4 @@ Library:OnUnload(function()
     end
 end)
 
-Library:Notify("Epileptic Hurts v3 loaded. RightShift opens the menu.", 5)
+Library:Notify("Epileptic Hurts v3.1 loaded. RightShift opens the menu.", 5)
